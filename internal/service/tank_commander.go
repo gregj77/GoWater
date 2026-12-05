@@ -31,27 +31,26 @@ func (c *TankCommander) SetBoiler(ctx context.Context, setpoint string) error {
 	}
 
 	start := time.Now()
-	statusUpdatedAt := c.cache.StatusUpdatedAt()
 	err := c.client.SetBoiler(ctx, spec.Name)
 	metrics.ObserveCommand("set_boiler", err, time.Since(start).Seconds())
 	if err != nil {
 		return classifyUpstreamWrite(err)
 	}
 
-	c.cache.applyBoilerOutput(statusUpdatedAt, spec.OutputTemperature)
+	// boiler.outputTemperature is the controller's live ramped output, not the
+	// requested setpoint. Do not overwrite it with the command value.
 	return nil
 }
 
 func (c *TankCommander) SetHeatPump(ctx context.Context, on bool) error {
 	start := time.Now()
-	statusUpdatedAt := c.cache.StatusUpdatedAt()
 	err := c.client.SetHeatPump(ctx, on)
 	metrics.ObserveCommand("set_heat_pump", err, time.Since(start).Seconds())
 	if err != nil {
 		return classifyUpstreamWrite(err)
 	}
 
-	c.cache.applyHeatPumpRelay(statusUpdatedAt, on)
+	c.cache.applyHeatPumpRelay(on)
 	return nil
 }
 

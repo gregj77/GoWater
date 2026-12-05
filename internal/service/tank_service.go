@@ -22,6 +22,12 @@ type TankService struct {
 	rulesUpdatedAt  time.Time
 	configUpdatedAt time.Time
 	energyUpdatedAt time.Time
+
+	// heatPumpOverride masks an in-flight/stale status read right after a
+	// successful command. It expires quickly; the next status stream is the
+	// source of truth again.
+	heatPumpOverride      bool
+	heatPumpOverrideUntil time.Time
 }
 
 // NewTankService starts consuming the reader channels and returns the cache.
@@ -37,11 +43,25 @@ func NewTankService(reader *StatusReader) *TankService {
 func (ts *TankService) consumeStatus() {
 	for status := range ts.reader.Status {
 		ts.mu.Lock()
+		ts.applyHeatPumpOverlayLocked(&status)
 		ts.status = status
 		ts.statusUpdatedAt = time.Now()
 		ts.mu.Unlock()
 		metrics.ObserveStatus(status)
 	}
+}
+
+func (ts *TankService) applyHeatPumpOverlayLocked(status *models.WaterTankStatus) {
+	if ts.heatPumpOverrideUntil.IsZero() || !time.Now().Before(ts.heatPumpOverrideUntil) {
+		ts.heatPumpOverrideUntil = time.Time{}
+		return
+	}
+	if status.HeatPump.RelayOn == ts.heatPumpOverride {
+		// The stream confirmed the command; release the overlay early.
+		ts.heatPumpOverrideUntil = time.Time{}
+		return
+	}
+	status.HeatPump.RelayOn = ts.heatPumpOverride
 }
 
 func (ts *TankService) consumeRules() {
@@ -77,7 +97,11 @@ func (ts *TankService) consumeEnergy() {
 func (ts *TankService) GetStatus() models.WaterTankStatus {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
-	return ts.status
+	status := ts.status
+	if !ts.heatPumpOverrideUntil.IsZero() && time.Now().Before(ts.heatPumpOverrideUntil) {
+		status.HeatPump.RelayOn = ts.heatPumpOverride
+	}
+	return status
 }
 
 func (ts *TankService) StatusUpdatedAt() time.Time {
@@ -133,27 +157,12 @@ func (ts *TankService) EnergyUpdatedAt() time.Time {
 	return ts.energyUpdatedAt
 }
 
-// applyBoilerOutput updates the cached setpoint after a successful command.
-// The cache timestamp is intentionally left unchanged: this is an optimistic
-// view, not a fresh adapter read. If the stream refreshed the cache while the
-// command was in flight, the fresher read wins and the optimistic value is
-// discarded.
-func (ts *TankService) applyBoilerOutput(expectedUpdatedAt time.Time, temperature float64) {
+func (ts *TankService) applyHeatPumpRelay(on bool) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	if ts.statusUpdatedAt.IsZero() || !ts.statusUpdatedAt.Equal(expectedUpdatedAt) {
-		return
-	}
-	ts.status.Boiler.OutputTemperature = temperature
-}
-
-func (ts *TankService) applyHeatPumpRelay(expectedUpdatedAt time.Time, on bool) {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	if ts.statusUpdatedAt.IsZero() || !ts.statusUpdatedAt.Equal(expectedUpdatedAt) {
-		return
-	}
 	ts.status.HeatPump.RelayOn = on
+	ts.heatPumpOverride = on
+	ts.heatPumpOverrideUntil = time.Now().Add(10 * time.Second)
 }
 
 func (ts *TankService) applyRuleEnabled(expectedUpdatedAt time.Time, name string, enabled bool) {

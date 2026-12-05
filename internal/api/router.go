@@ -8,6 +8,7 @@ import (
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/gregj77/GoWater/internal/config"
+	"github.com/gregj77/GoWater/ui"
 )
 
 func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadIntervals, startedAt time.Time) http.Handler {
@@ -32,6 +33,12 @@ func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadInterval
 	}))
 
 	router.Get("/health", HealthHandler(startedAt))
+
+	webHandler := ui.Handler()
+	router.Method(http.MethodGet, "/", webHandler)
+	router.Method(http.MethodGet, "/index.html", webHandler)
+	router.Handle("/assets/*", webHandler)
+
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "Not found", "No route matches the request.")
 	})

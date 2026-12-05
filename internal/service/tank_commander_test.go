@@ -97,7 +97,7 @@ func populatedTank() *TankService {
 	}
 }
 
-func TestCommanderSetBoilerUpdatesCache(t *testing.T) {
+func TestCommanderSetBoilerDoesNotOverwriteLiveOutput(t *testing.T) {
 	var got string
 	client := &fakeCommandClient{setBoiler: func(setpoint string) error {
 		got = setpoint
@@ -112,8 +112,8 @@ func TestCommanderSetBoilerUpdatesCache(t *testing.T) {
 	if got != "REQUEST_55_CELSIUS" {
 		t.Errorf("setpoint = %q, want canonical name", got)
 	}
-	if temperature := cache.GetStatus().Boiler.OutputTemperature; temperature != 55 {
-		t.Errorf("cached boiler output = %v, want 55", temperature)
+	if temperature := cache.GetStatus().Boiler.OutputTemperature; temperature != 90 {
+		t.Errorf("cached live boiler output = %v, want untouched 90", temperature)
 	}
 }
 

@@ -1,46 +1,30 @@
-# ETAP 1: Budowanie frontendu (opcjonalnie, jeśli masz Reacta)
-FROM node:20-alpine AS ui-builder
-WORKDIR /app/ui
-COPY ui/package*.json ./
-RUN npm install
-COPY ui/ ./
-RUN npm run build
+# GoWater – statically linked server with the embedded vanilla UI.
+FROM golang:1.26-alpine AS builder
 
-# ETAP 2: Budowanie backendu Go
-FROM golang:1.22-alpine AS backend-builder
-# Instalujemy git i certyfikaty (potrzebne do pobierania modułów z GitHub)
 RUN apk add --no-cache git ca-certificates
 
 WORKDIR /app
 
-# Kopiujemy pliki modułów i pobieramy zależności (cache-friendly)
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Kopiujemy resztę kodu i budujemy binarkę
 COPY . .
-# CGO_ENABLED=0 tworzy statyczną binarkę, która zadziała na "chudych" obrazach
-RUN CGO_ENABLED=0 GOOS=linux go build -o /server ./cmd/server/main.go
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /server ./cmd/server
 
-# ETAP 3: Obraz końcowy (Production)
-FROM alpine:latest
-RUN apk add --no-cache ca-certificates tzdata
+# Production image: only the binary. UI assets are embedded in it.
+FROM alpine:3.22
 
-# Tworzymy nieuprzywilejowanego użytkownika (bezpieczeństwo!)
-RUN adduser -D -u 10001 appuser
+RUN apk add --no-cache ca-certificates tzdata \
+    && adduser -D -u 10001 appuser
+
 USER appuser
+WORKDIR /home/appuser
 
-WORKDIR /home/appuser/
+COPY --from=builder /server ./server
 
-# Kopiujemy binarkę z etapu backend-builder
-COPY --from=backend-builder /server ./server
+EXPOSE 8088 9091
 
-# Kopiujemy zbudowane UI (jeśli używasz Reacta) lub szablony HTML
-# COPY --from=ui-builder /app/ui/dist ./ui/dist
-# COPY --from=backend-builder /app/migrations ./migrations
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -q -O - http://127.0.0.1:8088/health >/dev/null || exit 1
 
-# Porty: 8080 (HTTP/Metrics), 50051 (gRPC)
-EXPOSE 8080 50051
-
-# Uruchomienie aplikacji
 ENTRYPOINT ["./server"]

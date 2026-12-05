@@ -14,8 +14,8 @@ Rozbudowa istniejącej aplikacji GoWater o:
    ciepła, reguły, konfiguracja) oraz odczyt stanu.
 2. **Metryki Prometheus** – standardowe metryki procesu Go + metryki domenowe
    (temperatury, stan kotła, stan reguł).
-3. **Frontend webowy** (React + TypeScript) do monitorowania i sterowania,
-   embedowany w binarkę Go (`embed.FS`).
+3. **Frontend webowy** (vanilla HTML/CSS/JavaScript + jQuery) do monitorowania
+   i sterowania, embedowany w binarkę Go (`embed.FS`).
 
 ### Co już działa
 
@@ -24,7 +24,10 @@ Rozbudowa istniejącej aplikacji GoWater o:
 | Odczyt statusu zbiornika (`WATER_TANK_COMBINED_STATUS`) | ✅ |
 | Odczyt bilansu energii (`CURRENT_POWER`) | ✅ |
 | Przekazywanie bilansu energii do ESP32 (`NOTIFY_WATER_TANK_WITH_ENERGY_BALANCE`) | ✅ |
-| HTTP server na `:8088` (metryki + health) | ✅ |
+| REST API odczytu i zapisu (`/api/v1`) | ✅ |
+| Metryki Prometheus (`/metrics`) | ✅ |
+| UI webowe (dark theme, polling, `embed.FS`) | ✅ |
+| HTTP server na `:8088` (UI + API + health) | ✅ |
 
 ---
 
@@ -55,26 +58,18 @@ GoWater
 │       ├── router.go                       # 🆕 router (chi) + CORS
 │       ├── handler.go                      # 🆕 handlery HTTP
 │       └── middleware.go                   # 🆕 logging / recovery
-├── ui/                                     # 🆕 React + TS + Vite + Tailwind
-│   ├── src/
-│   │   ├── App.tsx
-│   │   ├── components/
-│   │   │   ├── Dashboard.tsx               # status zbiornika
-│   │   │   ├── BoilerControl.tsx           # sterowanie kotłem
-│   │   │   ├── HeatPumpControl.tsx         # sterowanie pompą ciepła
-│   │   │   ├── RulesManager.tsx            # zarządzanie regułami
-│   │   │   ├── ConfigEditor.tsx            # edycja konfiguracji
-│   │   │   ├── EnergyMeter.tsx             # odczyt licznika energii
-│   │   │   └── ScheduleEditor.tsx          # edycja harmonogramu
-│   │   ├── hooks/
-│   │   │   └── useApi.ts                   # hooki do API
-│   │   └── types/
-│   │       └── index.ts                    # typy TypeScript
-│   ├── package.json
-│   └── vite.config.ts
+├── ui/                                     # 🆕 vanilla HTML/CSS/JS + jQuery (embed)
+│   ├── index.html                          # single-page dashboard
+│   ├── assets/
+│   │   ├── app.css                         # dark theme
+│   │   ├── app.js                          # polling + commands
+│   │   ├── jquery-3.7.1.min.js             # vendored (offline-friendly)
+│   │   └── favicon.svg
+│   ├── embed.go                            # embed.FS + HTTP handler
+│   └── embed_test.go
 ├── migrations/
 │   └── 001_create_schedules.sql            # 🆕 tabela schedules (MySQL)
-├── Dockerfile                              # build wieloetapowy (Node -> Go -> Alpine)
+├── Dockerfile                              # build wieloetapowy (Go -> Alpine)
 └── go.mod
 ```
 
@@ -146,7 +141,7 @@ zwraca `success`). Sukces: `204 No Content`. Błędy: RFC 9457
 
 | # | Metoda | Ścieżka | Body | Efekt |
 | :--- | :--- | :--- | :--- | :--- |
-| 5 | `PUT` | `/api/v1/watertank/boiler` | `{"setpoint": "REQUEST_55_CELSIUS"}` | Ustawia temperaturę kotła |
+| 5 | `PUT` | `/api/v1/watertank/boiler` | `{"setpoint": "REQUEST_55_CELSIUS"}` | Wysyła manualny request temperatury; output rampuje |
 | 6 | `PUT` | `/api/v1/watertank/heatpump` | `{"on": true}` | Włącza/wyłącza pompę ciepła |
 | 7 | `PUT` | `/api/v1/watertank/rules/{name}` | `{"enabled": true}` | Włącza/wyłącza jedną regułę (maska liczona z cache) |
 | 8 | `PUT` | `/api/v1/watertank/config` | `{"group": "minTemp", "param": "target", "value": 55}` | Zapisuje parametr |
@@ -161,6 +156,9 @@ Uwagi:
   wygrywa i optymistyczna wartość jest odrzucana.
 - `ResetConfig` uruchamia w tle pełny odczyt configu, żeby nie czekać do
   następnego interwału strumienia.
+- Po `PUT /heatpump` cache dostaje krótki overlay (10 s), który chroni stan
+  przekaźnika przed spóźnionym odczytem strumienia; kolejny odczyt jest
+  źródłem prawdy.
 - Nieznana trasa → `404`, zła metoda → `405`; oba jako `application/problem+json`.
 
 ### 3.3 Infrastruktura (już istnieje)
@@ -174,6 +172,10 @@ Uwagi:
 
 `REQUEST_25_CELSIUS`, `REQUEST_35_CELSIUS`, `REQUEST_45_CELSIUS`,
 `REQUEST_55_CELSIUS`, `REQUEST_65_CELSIUS`, `REQUEST_75_CELSIUS`, `SWITCH_OFF`.
+
+`PUT /boiler` wysyła manualny request keyed by requester `100`; `SWITCH_OFF`
+usuwa tylko ten request. `status.boiler.outputTemperature` to live output
+kontrolera (ramp 0.2 °C/s), a nie echo ostatniej komendy.
 
 ### 3.5 Dostępne nazwy reguł (dla PUT /rules/{name})
 
@@ -194,6 +196,11 @@ Uwagi:
 | `boiler` | `sensorTimeoutMin`, `efficiencyTimeoutMin` | `boilerSensorTimeout`, `boilerEfficiencyTimeout` | 0–255 |
 
 Walidacja zakresów jest w Go (`models.ConfigParamSpec`), a nie w UI/adapterze.
+
+W UI zakładki konfiguracji są nazwane regułami: `minTemp` → `MIN_TEMPERATURE`,
+`highProd` → `HIGH_PRODUCTION_YIELD`, `lowTempBoost` → `LOW_TEMPERATURE_BOOST`,
+`boiler` → `BOILER_CONTROL`; `display` → `DISPLAY` (bez reguły automatyki).
+Tooltip reguły pokazuje bieżące wartości parametrów z cache configu.
 
 ### 3.7 Maska resetu konfiguracji (dla POST /config/reset)
 
@@ -303,7 +310,7 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | `devices_status_reader.go` | Subskrypcja `ACTIVE_RULES` + `ENABLED_RULES` (10 min); publikacja do `TankService` |
 | `water_tank_controller.go` | Bez większych zmian (forwarduje bilans energii) |
 | `cmd/server/main.go` | Integracja: `grpc.Client`, `TankService`, REST router, rejestracja metryk |
-| `Dockerfile` | Etap budowania UI (Node/Vite) + embed plików statycznych |
+| `Dockerfile` | Build Go (UI jest embedowane przez `embed.FS`, bez etapu Node) |
 
 ### Nowe moduły
 
@@ -319,7 +326,7 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | `internal/scheduler/scheduler.go` | Główna pętla harmonogramu (ticker 60 s) |
 | `internal/api/router.go`, `handler.go`, `middleware.go` | REST API (chi + CORS + logging/recovery) |
 | `migrations/001_create_schedules.sql` | Migracja tabeli `schedules` (MySQL) |
-| `ui/` | Frontend React + TS + Vite + Tailwind |
+| `ui/` | Frontend vanilla HTML/CSS/JS + jQuery, `embed.FS`, polling REST API |
 
 ---
 
@@ -333,9 +340,9 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | Metryki | `github.com/prometheus/client_golang` |
 | Baza danych | MySQL + `github.com/go-sql-driver/mysql` + `github.com/jmoiron/sqlx` |
 | Cron (harmonogram) | `github.com/robfig/cron/v3` |
-| Frontend | React 18 + TypeScript + Vite + Tailwind CSS |
-| State (frontend) | TanStack Query (React Query) |
-| Docker | Wieloetapowy build: Node -> Go -> Alpine (jeden obraz) |
+| Frontend | Vanilla HTML5 + CSS + JavaScript + jQuery 3.7.1 (bez build stepu) |
+| State (frontend) | polling GET + jQuery Ajax; brak zewnętrznego state managera |
+| Docker | Wieloetapowy build: Go -> Alpine (UI embedowane w binarce) |
 
 ---
 
@@ -343,13 +350,22 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 
 | Komponent | Funkcjonalność |
 | :--- | :--- |
-| **Dashboard** | Wizualny widok zbiornika: temp góra/dół, diody statusu, temperatura zadana kotła, przekaźnik HP. Auto-odświeżanie co 60 s. |
-| **BoilerControl** | Wybór temperatury kotła (25/35/45/55/65/75 °C / OFF) z podświetleniem aktualnego setpointu. |
+| **Dashboard** | Wizualny widok zbiornika: temp góra/dół, diody statusu, temperatura zadana kotła, przekaźnik HP. Gradient wypełnienia łączy kolory obu czujników, a markery pokazują obie temperatury. Auto-odświeżanie statusu co 12 s, reguł/configu co 60 s. Przy `offline` wszystkie karty są odbarwione i przygaszone. |
+| **BoilerControl** | Manualny request temperatury kotła (25/35/45/55/65/75 °C / OFF). Przyciski są komendami i nie podświetlają się na podstawie live outputu; `outputTemperature` jest pokazywane osobno jako wartość rampująca. |
 | **HeatPumpControl** | Toggle switch ON/OFF pompy ciepła. |
-| **RulesManager** | Tabela reguł z przełącznikami (enable/disable) + kolumna statusu (active). |
-| **ConfigEditor** | Zakładki dla każdej grupy parametrów z polami formularza i walidacją. |
+| **RulesManager** | Tabela reguł z przełącznikami (enable/disable) + kolumna statusu (active). Ikona `i` przy każdej regule otwiera tooltip z opisem, stanem domyślnym, warunkami aktywacji/wyłączenia oraz bieżącymi wartościami configu. |
+| **ConfigEditor** | Zakładki nazwane regułami (`MIN_TEMPERATURE`, `HIGH_PRODUCTION_YIELD`, …), kontekst `Used by rule …` z ikoną `i`, pola formularza i walidacja. `DISPLAY` jest oznaczone jako grupa bez reguły automatyki. |
 | **EnergyMeter** | Aktualna moc z licznika (W), kolor zależny od importu/eksportu. |
 | **ScheduleEditor** | Formularz dodawania/edycji harmonogramu: tryb cykliczny (cron) lub jednorazowy, wybór akcji (boiler/HP/reguły/config), lista zapisanych harmonogramów z przełącznikiem enabled/disabled. |
+
+> Faza C dostarcza Dashboard, BoilerControl, HeatPumpControl, RulesManager,
+> ConfigEditor i EnergyMeter w jednym widoku (`ui/index.html`). ScheduleEditor
+> dochodzi w Fazie D razem z API harmonogramu.
+
+- `offline` (brak połączenia z GoWater) nadpisuje badge świeżości na `offline`
+  i odbarwia wszystkie karty; wiek danych jest liczony lokalnie co sekundę,
+  więc `last update 3m 12s ago` nadal rośnie.
+- `waiting` (503 — brak pierwszych danych) nie jest traktowane jako `offline`.
 
 ---
 
@@ -429,7 +445,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 | **6** | `internal/scheduler/` – modele, store, executor, scheduler | 0, 1 |
 | **7** | `internal/api/` – handlery `/api/schedules` (CRUD + toggle) | 6 |
 | **8** | `cmd/server/main.go` – integracja całości | 0–7 |
-| **9** | `ui/` – frontend React (Vite + Tailwind + komponenty, w tym `ScheduleEditor`) | 5, 7 |
+| **9** | `ui/` – frontend vanilla (HTML/CSS/JS + jQuery, polling, embed.FS) | 5, 7 |
 | **10** | `Dockerfile` – build wieloetapowy z frontendem + embed | 8, 9 |
 
 ---
@@ -444,10 +460,11 @@ CREATE TABLE IF NOT EXISTS schedules (
   wpisy; tryb `once` po wykonaniu ustawia `enabled = 0`.
 - **Reguły scalane po `id`** z dwóch niezależnych źródeł (`ACTIVE_RULES`,
   `ENABLED_RULES`), subskrybowanych co 10 min.
-- **Konfiguracja** (`GET /api/watertank/config`) pobierana na żądanie
-  (`readIntervalInSeconds: 0`), bez cache w tle.
-- **UI** serwowane z tego samego procesu Go (embed) → prostszy deployment,
-  jeden kontener Dockera.
+- **Konfiguracja** (`GET /api/v1/watertank/config`) jest cache'owana ze strumienia
+  (5 grup, domyślnie co 10 min); `POST /config/reset` odświeża cache w tle.
+- **UI** serwowane z tego samego procesu Go (`embed.FS`, bez build stepu) →
+  prostszy deployment, jeden kontener Dockera.
 - **Setpoint kotła** (`watertank_requested_temperature_celsius`) czytany z
-  rejestru 2 – nie śledzimy własnej historii komend, bo stan z rejestru
-  odzwierciedla rzeczywistość (uwzględnia rampę i inne reguły).
+  rejestru 2 – to live output kontrolera, nie echo komendy. Wartość rampuje
+  w stronę targetu (0.2 °C/s) i wraca do 90 °C po anulowaniu requestu.
+  Dlatego UI nie podświetla przycisków setpointu na podstawie tej wartości.
