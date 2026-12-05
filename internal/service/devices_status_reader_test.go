@@ -4,16 +4,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 )
 
 func TestNextBackoff(t *testing.T) {
-	if got := nextBackoff(minReconnectBackoff); got != 2*time.Second {
+	retry := config.RetryConfig{InitialBackoff: time.Second, MaxBackoff: 30 * time.Second, Multiplier: 2}
+
+	if got := nextBackoff(retry.InitialBackoff, retry); got != 2*time.Second {
 		t.Errorf("nextBackoff(min) = %v, want 2s", got)
 	}
-	if got := nextBackoff(maxReconnectBackoff); got != maxReconnectBackoff {
-		t.Errorf("nextBackoff(max) = %v, want %v", got, maxReconnectBackoff)
+	if got := nextBackoff(retry.MaxBackoff, retry); got != retry.MaxBackoff {
+		t.Errorf("nextBackoff(max) = %v, want %v", got, retry.MaxBackoff)
 	}
 }
 
@@ -79,18 +82,22 @@ func TestHandleRules(t *testing.T) {
 		FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES,
 		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":true,"isEnabled":null}]`,
 	})
+	select {
+	case rules := <-reader.Rules:
+		t.Fatalf("rules published before both sources arrived: %+v", rules)
+	default:
+	}
+
 	reader.handleRules(&rs485.Response{
 		FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES,
 		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":null,"isEnabled":true},{"id":2,"name":"HIGH_PRODUCTION","isActive":null,"isEnabled":true}]`,
 	})
 
 	var rules []models.RuleStatus
-	for i := 0; i < 2; i++ {
-		select {
-		case rules = <-reader.Rules:
-		default:
-			t.Fatalf("rules was not published on iteration %d", i)
-		}
+	select {
+	case rules = <-reader.Rules:
+	default:
+		t.Fatal("rules was not published after both sources arrived")
 	}
 
 	if len(rules) != 2 {

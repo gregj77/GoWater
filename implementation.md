@@ -112,12 +112,12 @@ gRPCModbusAdapter ────────────────────�
 
 | # | Metoda | Ścieżka | Źródło (gRPC stream) | Interwał |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `GET` | `/api/watertank/status` | `WATER_TANK_COMBINED_STATUS` | 60 s (już jest) |
-| 2 | `GET` | `/api/watertank/rules` | `ACTIVE_RULES` + `ENABLED_RULES` scalone po `id` | 10 min (nowe) |
-| 3 | `GET` | `/api/watertank/config` | 5× config read (na żądanie, `readInterval: 0`) | on-demand |
-| 4 | `GET` | `/api/energy/current` | `CURRENT_POWER` | 45 s (już jest) |
+| 1 | `GET` | `/api/v1/watertank/status` | `WATER_TANK_COMBINED_STATUS` | 60 s |
+| 2 | `GET` | `/api/v1/watertank/rules` | `ACTIVE_RULES` + `ENABLED_RULES` scalone po `id` | 10 min |
+| 3 | `GET` | `/api/v1/watertank/config` | 5× config read (strumień) | 10 min |
+| 4 | `GET` | `/api/v1/energy/current` | `CURRENT_POWER` | 45 s |
 
-**Format `/api/watertank/rules`** – jedna scalona lista (agregacja po `id`):
+**Format `/api/v1/watertank/rules`** – jedna scalona lista (agregacja po `id`):
 
 ```json
 {
@@ -139,14 +139,29 @@ gRPCModbusAdapter ────────────────────�
 
 ### 3.2 Endpointy sterowania (POST/PUT)
 
+Wszystkie zapisy są synchroniczne względem adaptera (cmd `WriteDeviceCommand`
+zwraca `success`). Sukces: `204 No Content`. Błędy: RFC 9457
+`application/problem+json` (`422` walidacja, `404` nieznana reguła,
+`503` brak cache reguł / adapter niedostępny, `504` timeout, `502` odrzucenie).
+
 | # | Metoda | Ścieżka | Body | Efekt |
 | :--- | :--- | :--- | :--- | :--- |
-| 5 | `POST` | `/api/watertank/boiler` | `{"setpoint": "REQUEST_55_CELSIUS"}` | Ustawia temperaturę kotła |
-| 6 | `POST` | `/api/watertank/heatpump` | `{"on": true}` | Włącza/wyłącza pompę ciepła |
-| 7 | `PUT` | `/api/watertank/rules` | `{"rules": ["MIN_TEMPERATURE","LEGIONELLA",...]}` | Ustawia maskę włączonych reguł |
-| 8 | `PUT` | `/api/watertank/config` | `{"paramName": "minTempTrigger", "value": 40}` | Zapisuje parametr |
-| 9 | `POST` | `/api/watertank/config/reset` | `{"mask": 65535}` | Resetuje konfigurację |
-| 10 | `POST` | `/api/watertank/energy-balance` | `{"watts": -700}` | Wysyła bilans energii |
+| 5 | `PUT` | `/api/v1/watertank/boiler` | `{"setpoint": "REQUEST_55_CELSIUS"}` | Ustawia temperaturę kotła |
+| 6 | `PUT` | `/api/v1/watertank/heatpump` | `{"on": true}` | Włącza/wyłącza pompę ciepła |
+| 7 | `PUT` | `/api/v1/watertank/rules/{name}` | `{"enabled": true}` | Włącza/wyłącza jedną regułę (maska liczona z cache) |
+| 8 | `PUT` | `/api/v1/watertank/config` | `{"group": "minTemp", "param": "target", "value": 55}` | Zapisuje parametr |
+| 9 | `POST` | `/api/v1/watertank/config/reset` | `{"mask": 65535}` | Resetuje konfigurację |
+| 10 | `POST` | `/api/v1/energy/balance` | `{"watts": -700}` | Wysyła bilans energii |
+
+Uwagi:
+- `Name` reguły jest case-insensitive (np. `legionella` → `LEGIONELLA`).
+- `PUT /rules/{name}` wymaga wypełnionego cache reguł; przy braku cache → `503`.
+- Po sukcesie cache jest aktualizowany optymalistycznie (bez zmiany znacznika
+  świeżości); jeśli w międzyczasie strumień odświeży dane, świeższy odczyt
+  wygrywa i optymistyczna wartość jest odrzucana.
+- `ResetConfig` uruchamia w tle pełny odczyt configu, żeby nie czekać do
+  następnego interwału strumienia.
+- Nieznana trasa → `404`, zła metoda → `405`; oba jako `application/problem+json`.
 
 ### 3.3 Infrastruktura (już istnieje)
 
@@ -160,22 +175,25 @@ gRPCModbusAdapter ────────────────────�
 `REQUEST_25_CELSIUS`, `REQUEST_35_CELSIUS`, `REQUEST_45_CELSIUS`,
 `REQUEST_55_CELSIUS`, `REQUEST_65_CELSIUS`, `REQUEST_75_CELSIUS`, `SWITCH_OFF`.
 
-### 3.5 Dostępne nazwy reguł (dla PUT /rules)
+### 3.5 Dostępne nazwy reguł (dla PUT /rules/{name})
 
 `MIN_TEMPERATURE`, `HIGH_PRODUCTION_YIELD`, `HOT_WATER_BOOST`, `LEGIONELLA`,
 `LOW_TEMPERATURE_BOOST`, `HEAT_PUMP_CONTROL`, `BOILER_CONTROL`.
 
 ### 3.6 Parametry konfiguracji (dla PUT /config)
 
-| `paramName` | Rejestr | Typ |
-| :--- | :--- | :--- |
-| `minTempTrigger`, `minTempTarget` | 200, 201 | uint8 |
-| `highProdMaxTank`, `highProdMinRunTime`, `highProdConfirmationTime`, `highProdWatchdogTimeout` | 208-211 | uint8 |
-| `highProdPvThreshold` | 212 | int16 |
-| `highProdImportLimit` | 213 | uint16 |
-| `lowTempBoostTrigger`, `lowTempBoostTarget` | 232, 233 | uint8 |
-| `displayTopColdMedium`, `displayTopMediumHigh`, `displayBottomColdMedium`, `displayBottomMediumHigh` | 240-243 | uint8 |
-| `boilerSensorTimeout`, `boilerEfficiencyTimeout` | 320, 321 | uint8 |
+| `group` | `param` | `adapter name` | Zakres |
+| :--- | :--- | :--- | :--- |
+| `minTemp` | `trigger`, `target` | `minTempTrigger`, `minTempTarget` | 0–90 |
+| `highProd` | `maxTankTemp` | `highProdMaxTank` | 0–90 |
+| `highProd` | `minRunTime`, `confirmationTime`, `watchdogTimeout` | `highProdMinRunTime`, `highProdConfirmationTime`, `highProdWatchdogTimeout` | 0–255 |
+| `highProd` | `pvThreshold` | `highProdPvThreshold` | -32768–32767 |
+| `highProd` | `importLimit` | `highProdImportLimit` | 0–65535 |
+| `lowTempBoost` | `trigger`, `target` | `lowTempBoostTrigger`, `lowTempBoostTarget` | 0–90 |
+| `display` | `topColdMedium`, `topMediumHigh`, `bottomColdMedium`, `bottomMediumHigh` | `displayTopColdMedium`, ... | 0–90 |
+| `boiler` | `sensorTimeoutMin`, `efficiencyTimeoutMin` | `boilerSensorTimeout`, `boilerEfficiencyTimeout` | 0–255 |
+
+Walidacja zakresów jest w Go (`models.ConfigParamSpec`), a nie w UI/adapterze.
 
 ### 3.7 Maska resetu konfiguracji (dla POST /config/reset)
 
@@ -222,11 +240,11 @@ Bity zgodne z ID reguł: `bit0` = MinTemp, `bit1` = HighProd, `bit2` = HotWaterB
 
 | `action.type` | `payload` | Odpowiada endpointowi |
 | :--- | :--- | :--- |
-| `set_boiler` | `{"setpoint": "REQUEST_65_CELSIUS"}` | `POST /api/watertank/boiler` |
-| `toggle_heatpump` | `{"on": true}` | `POST /api/watertank/heatpump` |
-| `set_rules` | `{"rules": ["MIN_TEMPERATURE", ...]}` | `PUT /api/watertank/rules` |
-| `write_config` | `{"paramName": "minTempTarget", "value": 55}` | `PUT /api/watertank/config` |
-| `reset_config` | `{"mask": 65535}` | `POST /api/watertank/config/reset` |
+| `set_boiler` | `{"setpoint": "REQUEST_65_CELSIUS"}` | `PUT /api/v1/watertank/boiler` |
+| `toggle_heatpump` | `{"on": true}` | `PUT /api/v1/watertank/heatpump` |
+| `set_rules` | `{"rules": ["MIN_TEMPERATURE", ...]}` | `PUT /api/v1/watertank/rules/{name}` (per rule) |
+| `write_config` | `{"group": "minTemp", "param": "target", "value": 55}` | `PUT /api/v1/watertank/config` |
+| `reset_config` | `{"mask": 65535}` | `POST /api/v1/watertank/config/reset` |
 
 ---
 
@@ -310,6 +328,7 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | Warstwa | Technologia |
 | :--- | :--- |
 | Backend HTTP Router | `github.com/go-chi/chi/v5` + `github.com/go-chi/cors` |
+| Walidacja requestów | `github.com/go-playground/validator/v10` (tagi `validate`) + rejestry domenowe Go |
 | gRPC | `google.golang.org/grpc` + SDK `grpc2modbus-sdk-go` |
 | Metryki | `github.com/prometheus/client_golang` |
 | Baza danych | MySQL + `github.com/go-sql-driver/mysql` + `github.com/jmoiron/sqlx` |

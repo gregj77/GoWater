@@ -6,13 +6,17 @@ package grpcclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -21,6 +25,26 @@ const (
 
 	defaultRequestTimeout = 10 * time.Second
 )
+
+var (
+	// ErrWriteRejected means the adapter processed the command but reported
+	// success=false.
+	ErrWriteRejected = errors.New("adapter rejected command")
+	// ErrWriteUnavailable means the adapter was temporarily unreachable.
+	ErrWriteUnavailable = errors.New("adapter unavailable")
+	// ErrWriteTimeout means the adapter did not respond before the deadline.
+	ErrWriteTimeout = errors.New("adapter timeout")
+)
+
+// Option customizes the gRPC client wrapper.
+type Option func(*client)
+
+// WithWriteRetry configures bounded retries for write commands.
+func WithWriteRetry(retry config.RetryConfig) Option {
+	return func(c *client) {
+		c.writeRetry = retry
+	}
+}
 
 // Client to zestaw operacji na adapterze potrzebnych aplikacji.
 type Client interface {
@@ -38,12 +62,46 @@ type Client interface {
 }
 
 type client struct {
-	modbus rs485.ModbusDeviceServiceClient
+	modbus     rs485.ModbusDeviceServiceClient
+	writeRetry config.RetryConfig
 }
 
 // New tworzy wrapper na wygenerowanym kliencie SDK.
-func New(modbus rs485.ModbusDeviceServiceClient) Client {
-	return &client{modbus: modbus}
+func New(modbus rs485.ModbusDeviceServiceClient, opts ...Option) Client {
+	c := &client{
+		modbus:     modbus,
+		writeRetry: defaultWriteRetry(),
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	c.writeRetry = normalizeWriteRetry(c.writeRetry)
+	return c
+}
+
+func defaultWriteRetry() config.RetryConfig {
+	return config.RetryConfig{
+		MaxAttempts:    4,
+		InitialBackoff: time.Second,
+		MaxBackoff:     10 * time.Second,
+		Multiplier:     2,
+	}
+}
+
+func normalizeWriteRetry(retry config.RetryConfig) config.RetryConfig {
+	if retry.MaxAttempts <= 0 {
+		retry.MaxAttempts = 1
+	}
+	if retry.InitialBackoff <= 0 {
+		retry.InitialBackoff = 100 * time.Millisecond
+	}
+	if retry.MaxBackoff < retry.InitialBackoff {
+		retry.MaxBackoff = retry.InitialBackoff
+	}
+	if retry.Multiplier < 1 {
+		retry.Multiplier = 1
+	}
+	return retry
 }
 
 func (c *client) GetStatus(ctx context.Context) (*models.WaterTankStatus, error) {
@@ -212,18 +270,63 @@ func (c *client) write(ctx context.Context, command *rs485.Command) error {
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
+	var lastErr error
+	backoff := c.writeRetry.InitialBackoff
+
+	for attempt := 1; attempt <= c.writeRetry.MaxAttempts; attempt++ {
+		lastErr = c.writeOnce(ctx, command)
+		if lastErr == nil {
+			return nil
+		}
+		if !errors.Is(lastErr, ErrWriteUnavailable) || attempt == c.writeRetry.MaxAttempts {
+			return lastErr
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return lastErr
+		case <-timer.C:
+		}
+
+		backoff = nextWriteBackoff(backoff, c.writeRetry)
+	}
+
+	return lastErr
+}
+
+func (c *client) writeOnce(ctx context.Context, command *rs485.Command) error {
 	response, err := c.modbus.WriteDeviceCommand(ctx, command)
 	if err != nil {
-		return fmt.Errorf("write %s: %w", command.GetCommand(), err)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded:
+			return fmt.Errorf("%w: write %s: %v", ErrWriteTimeout, command.GetCommand(), err)
+		case status.Code(err) == codes.Unavailable:
+			return fmt.Errorf("%w: write %s: %v", ErrWriteUnavailable, command.GetCommand(), err)
+		default:
+			return fmt.Errorf("write %s: %w", command.GetCommand(), err)
+		}
 	}
 	if response == nil || response.Success == nil {
 		return fmt.Errorf("write %s: missing success flag", command.GetCommand())
 	}
 	if !response.GetSuccess() {
-		return fmt.Errorf("write %s rejected: %s", command.GetCommand(), response.GetMessage())
+		return fmt.Errorf("%w: write %s: %s", ErrWriteRejected, command.GetCommand(), response.GetMessage())
 	}
 
 	return nil
+}
+
+func nextWriteBackoff(current time.Duration, retry config.RetryConfig) time.Duration {
+	next := time.Duration(float64(current) * retry.Multiplier)
+	if next <= current {
+		next = current * 2
+	}
+	if next > retry.MaxBackoff {
+		return retry.MaxBackoff
+	}
+	return next
 }
 
 func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {

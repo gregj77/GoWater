@@ -2,21 +2,28 @@ package grpcclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
+	"time"
 
+	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
 type fakeServer struct {
 	rs485.UnimplementedModbusDeviceServiceServer
-	responses   map[rs485.DeviceFunction]string
-	failWrite   bool
-	lastCommand *rs485.Command
+	responses     map[rs485.DeviceFunction]string
+	failWrite     bool
+	writeFailures int
+	writeCalls    int
+	lastCommand   *rs485.Command
 }
 
 func (s *fakeServer) SubscribeForDeviceData(query *rs485.Query, stream grpc.ServerStreamingServer[rs485.Response]) error {
@@ -42,7 +49,13 @@ func (s *fakeServer) SubscribeForDeviceData(query *rs485.Query, stream grpc.Serv
 }
 
 func (s *fakeServer) WriteDeviceCommand(_ context.Context, command *rs485.Command) (*rs485.CommandResponse, error) {
+	s.writeCalls++
 	s.lastCommand = command
+	if s.writeFailures > 0 {
+		s.writeFailures--
+		return nil, status.Error(codes.Unavailable, "adapter down")
+	}
+
 	success := !s.failWrite
 	message := "OK"
 	if !success {
@@ -52,6 +65,11 @@ func (s *fakeServer) WriteDeviceCommand(_ context.Context, command *rs485.Comman
 }
 
 func newTestClient(t *testing.T, responses map[rs485.DeviceFunction]string) (Client, *fakeServer) {
+	t.Helper()
+	return newTestClientWithOptions(t, responses)
+}
+
+func newTestClientWithOptions(t *testing.T, responses map[rs485.DeviceFunction]string, opts ...Option) (Client, *fakeServer) {
 	t.Helper()
 
 	listener := bufconn.Listen(1024 * 1024)
@@ -77,7 +95,7 @@ func newTestClient(t *testing.T, responses map[rs485.DeviceFunction]string) (Cli
 		_ = conn.Close()
 	})
 
-	return New(rs485.NewModbusDeviceServiceClient(conn)), fake
+	return New(rs485.NewModbusDeviceServiceClient(conn), opts...), fake
 }
 
 const statusJSON = `{
@@ -313,7 +331,61 @@ func TestWriteErrorPropagates(t *testing.T) {
 	client, fake := newTestClient(t, nil)
 	fake.failWrite = true
 
-	if err := client.SetHeatPump(context.Background(), true); err == nil {
-		t.Fatal("expected write error")
+	err := client.SetHeatPump(context.Background(), true)
+	if !errors.Is(err, ErrWriteRejected) {
+		t.Fatalf("error = %v, want ErrWriteRejected", err)
+	}
+	if fake.writeCalls != 1 {
+		t.Errorf("write calls = %d, want 1", fake.writeCalls)
+	}
+}
+
+func TestWriteRetriesUnavailable(t *testing.T) {
+	retry := config.RetryConfig{
+		MaxAttempts:    3,
+		InitialBackoff: time.Millisecond,
+		MaxBackoff:     5 * time.Millisecond,
+		Multiplier:     2,
+	}
+	client, fake := newTestClientWithOptions(t, nil, WithWriteRetry(retry))
+	fake.writeFailures = 2
+
+	if err := client.SetHeatPump(context.Background(), true); err != nil {
+		t.Fatalf("SetHeatPump: %v", err)
+	}
+	if fake.writeCalls != 3 {
+		t.Errorf("write calls = %d, want 3", fake.writeCalls)
+	}
+}
+
+func TestWriteStopsAfterMaxAttempts(t *testing.T) {
+	retry := config.RetryConfig{
+		MaxAttempts:    2,
+		InitialBackoff: time.Millisecond,
+		MaxBackoff:     5 * time.Millisecond,
+		Multiplier:     2,
+	}
+	client, fake := newTestClientWithOptions(t, nil, WithWriteRetry(retry))
+	fake.writeFailures = 10
+
+	err := client.SetHeatPump(context.Background(), true)
+	if !errors.Is(err, ErrWriteUnavailable) {
+		t.Fatalf("error = %v, want ErrWriteUnavailable", err)
+	}
+	if fake.writeCalls != 2 {
+		t.Errorf("write calls = %d, want 2", fake.writeCalls)
+	}
+}
+
+func TestNextWriteBackoff(t *testing.T) {
+	retry := config.RetryConfig{InitialBackoff: time.Second, MaxBackoff: 3 * time.Second, Multiplier: 2}
+	if got := nextWriteBackoff(retry.InitialBackoff, retry); got != 2*time.Second {
+		t.Errorf("next = %v, want 2s", got)
+	}
+	if got := nextWriteBackoff(2*time.Second, retry); got != 3*time.Second {
+		t.Errorf("next = %v, want 3s", got)
+	}
+	if got := nextWriteBackoff(3*time.Second, retry); got != 3*time.Second {
+		t.Errorf("next = %v, want 3s", got)
 	}
 }

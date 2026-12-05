@@ -123,10 +123,10 @@ func (c GoWaterConfig) Validate() error {
 	if c.GRPC.RequestTimeout <= 0 {
 		return fmt.Errorf("GOWATER_GRPC_TIMEOUT must be positive")
 	}
-	if err := validateRetry("read", c.GRPC.ReadRetry); err != nil {
+	if err := validateRetry("read", c.GRPC.ReadRetry, true); err != nil {
 		return err
 	}
-	if err := validateRetry("write", c.GRPC.WriteRetry); err != nil {
+	if err := validateRetry("write", c.GRPC.WriteRetry, false); err != nil {
 		return err
 	}
 	if c.HTTP.ReadHeaderTimeout <= 0 {
@@ -157,9 +157,12 @@ func validateListen(name, host string, port int) error {
 	return nil
 }
 
-func validateRetry(name string, retry RetryConfig) error {
-	if retry.MaxAttempts < 0 {
-		return fmt.Errorf("%s retry max attempts must be >= 0", name)
+func validateRetry(name string, retry RetryConfig, allowInfinite bool) error {
+	if retry.MaxAttempts < 0 || (!allowInfinite && retry.MaxAttempts == 0) {
+		if allowInfinite {
+			return fmt.Errorf("%s retry max attempts must be >= 0", name)
+		}
+		return fmt.Errorf("%s retry max attempts must be >= 1", name)
 	}
 	if retry.InitialBackoff <= 0 {
 		return fmt.Errorf("%s retry initial backoff must be positive", name)

@@ -19,10 +19,27 @@ type ModbusClient interface {
 	SubscribeForDeviceData(ctx context.Context, query *rs485.Query, opts ...grpc.CallOption) (grpc.ServerStreamingClient[rs485.Response], error)
 }
 
-const (
-	minReconnectBackoff = 1 * time.Second
-	maxReconnectBackoff = 30 * time.Second
-)
+func defaultReadRetry() config.RetryConfig {
+	return config.RetryConfig{
+		MaxAttempts:    0, // infinite for the long-lived stream
+		InitialBackoff: time.Second,
+		MaxBackoff:     30 * time.Second,
+		Multiplier:     2,
+	}
+}
+
+func normalizeReadRetry(retry config.RetryConfig) config.RetryConfig {
+	if retry.InitialBackoff <= 0 {
+		retry.InitialBackoff = time.Second
+	}
+	if retry.MaxBackoff < retry.InitialBackoff {
+		retry.MaxBackoff = retry.InitialBackoff
+	}
+	if retry.Multiplier < 1 {
+		retry.Multiplier = 1
+	}
+	return retry
+}
 
 func defaultReadIntervals() config.ReadIntervals {
 	return config.ReadIntervals{
@@ -42,6 +59,7 @@ type StatusReader struct {
 
 	client       ModbusClient
 	intervals    config.ReadIntervals
+	retry        config.RetryConfig
 	powerBalance chan int32
 	energy       chan int32
 	status       chan models.WaterTankStatus
@@ -58,6 +76,17 @@ func NewStatusReader(client ModbusClient, intervals ...config.ReadIntervals) *St
 	if len(intervals) > 0 {
 		interval = intervals[0]
 	}
+	return newStatusReader(client, interval, defaultReadRetry())
+}
+
+// NewStatusReaderWithRetry is the production constructor that wires the
+// configured read retry/backoff policy into the long-lived stream loop.
+func NewStatusReaderWithRetry(client ModbusClient, intervals config.ReadIntervals, retry config.RetryConfig) *StatusReader {
+	return newStatusReader(client, intervals, retry)
+}
+
+func newStatusReader(client ModbusClient, interval config.ReadIntervals, retryConfig config.RetryConfig) *StatusReader {
+	retryConfig = normalizeReadRetry(retryConfig)
 
 	powerBalance := make(chan int32, 5)
 	energy := make(chan int32, 5)
@@ -73,6 +102,7 @@ func NewStatusReader(client ModbusClient, intervals ...config.ReadIntervals) *St
 		Config:       config,
 		client:       client,
 		intervals:    interval,
+		retry:        retryConfig,
 		powerBalance: powerBalance,
 		energy:       energy,
 		status:       status,
@@ -109,7 +139,7 @@ func (s *StatusReader) newStatusQuery() *rs485.Query {
 // endlessly on subscribe errors, stream errors and EOF, with exponential backoff.
 func (s *StatusReader) ObserveStatusStreamAsync(ctx context.Context) {
 	go func() {
-		backoff := minReconnectBackoff
+		backoff := s.retry.InitialBackoff
 
 		for {
 			if ctx.Err() != nil {
@@ -127,12 +157,12 @@ func (s *StatusReader) ObserveStatusStreamAsync(ctx context.Context) {
 					return
 				case <-time.After(backoff):
 				}
-				backoff = nextBackoff(backoff)
+				backoff = nextBackoff(backoff, s.retry)
 				continue
 			}
 
 			// reset backoff after a successful subscription
-			backoff = minReconnectBackoff
+			backoff = s.retry.InitialBackoff
 
 			err = s.consumeStream(ctx, stream)
 			_ = stream.CloseSend()
@@ -147,15 +177,18 @@ func (s *StatusReader) ObserveStatusStreamAsync(ctx context.Context) {
 				return
 			case <-time.After(backoff):
 			}
-			backoff = nextBackoff(backoff)
+			backoff = nextBackoff(backoff, s.retry)
 		}
 	}()
 }
 
-func nextBackoff(current time.Duration) time.Duration {
-	next := current * 2
-	if next > maxReconnectBackoff {
-		return maxReconnectBackoff
+func nextBackoff(current time.Duration, retry config.RetryConfig) time.Duration {
+	next := time.Duration(float64(current) * retry.Multiplier)
+	if next <= current {
+		next = current * 2
+	}
+	if next > retry.MaxBackoff {
+		return retry.MaxBackoff
 	}
 	return next
 }
@@ -229,6 +262,10 @@ func (s *StatusReader) handleRules(response *rs485.Response) {
 	}
 
 	slog.Debug("rules updated", "count", len(rules), "source", response.FunctionName.String())
+	if s.activeRules == nil || s.enabledRules == nil {
+		slog.Debug("rules not complete yet, waiting for both sources")
+		return
+	}
 	s.publishRules(models.MergeRules(s.activeRules, s.enabledRules))
 }
 

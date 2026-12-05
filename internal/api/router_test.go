@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,57 @@ func (f *fakeTank) ConfigUpdatedAt() time.Time        { return f.configAt }
 func (f *fakeTank) GetEnergy() int32                  { return f.energy }
 func (f *fakeTank) EnergyUpdatedAt() time.Time        { return f.energyAt }
 
+type fakeWriter struct {
+	setBoiler      func(string) error
+	setHeatPump    func(bool) error
+	setRuleEnabled func(string, bool) error
+	writeConfig    func(string, string, int32) error
+	resetConfig    func(int32) error
+	notifyEnergy   func(int32) error
+}
+
+func (f *fakeWriter) SetBoiler(_ context.Context, setpoint string) error {
+	if f.setBoiler != nil {
+		return f.setBoiler(setpoint)
+	}
+	return nil
+}
+
+func (f *fakeWriter) SetHeatPump(_ context.Context, on bool) error {
+	if f.setHeatPump != nil {
+		return f.setHeatPump(on)
+	}
+	return nil
+}
+
+func (f *fakeWriter) SetRuleEnabled(_ context.Context, name string, enabled bool) error {
+	if f.setRuleEnabled != nil {
+		return f.setRuleEnabled(name, enabled)
+	}
+	return nil
+}
+
+func (f *fakeWriter) WriteConfig(_ context.Context, group, param string, value int32) error {
+	if f.writeConfig != nil {
+		return f.writeConfig(group, param, value)
+	}
+	return nil
+}
+
+func (f *fakeWriter) ResetConfig(_ context.Context, mask int32) error {
+	if f.resetConfig != nil {
+		return f.resetConfig(mask)
+	}
+	return nil
+}
+
+func (f *fakeWriter) NotifyEnergy(_ context.Context, watts int32) error {
+	if f.notifyEnergy != nil {
+		return f.notifyEnergy(watts)
+	}
+	return nil
+}
+
 func testIntervals() config.ReadIntervals {
 	return config.ReadIntervals{
 		Status: 60 * time.Second,
@@ -54,7 +106,7 @@ func TestRouterStatus(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/watertank/status", nil)
-	router := NewRouter(tank, testIntervals(), now)
+	router := NewRouter(tank, &fakeWriter{}, testIntervals(), now)
 	router.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusOK {
@@ -89,7 +141,7 @@ func TestRouterEnergy(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/energy/current", nil)
-	router := NewRouter(tank, testIntervals(), now)
+	router := NewRouter(tank, &fakeWriter{}, testIntervals(), now)
 	router.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusOK {
@@ -114,7 +166,7 @@ func TestRouterEnergy(t *testing.T) {
 func TestRouterEmptyCache(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/watertank/status", nil)
-	router := NewRouter(&fakeTank{}, testIntervals(), time.Now())
+	router := NewRouter(&fakeTank{}, &fakeWriter{}, testIntervals(), time.Now())
 	router.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusServiceUnavailable {

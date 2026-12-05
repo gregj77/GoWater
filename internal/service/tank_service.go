@@ -86,6 +86,15 @@ func (ts *TankService) StatusUpdatedAt() time.Time {
 	return ts.statusUpdatedAt
 }
 
+// RulesSnapshot returns a copy of the cached rules together with the exact
+// timestamp of that snapshot. It is used to avoid overwriting a fresher stream
+// update with an optimistic write result.
+func (ts *TankService) RulesSnapshot() ([]models.RuleStatus, time.Time) {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return append([]models.RuleStatus(nil), ts.rules...), ts.rulesUpdatedAt
+}
+
 // GetRules returns a copy of the cached merged rules.
 func (ts *TankService) GetRules() []models.RuleStatus {
 	ts.mu.RLock()
@@ -122,6 +131,64 @@ func (ts *TankService) EnergyUpdatedAt() time.Time {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
 	return ts.energyUpdatedAt
+}
+
+// applyBoilerOutput updates the cached setpoint after a successful command.
+// The cache timestamp is intentionally left unchanged: this is an optimistic
+// view, not a fresh adapter read. If the stream refreshed the cache while the
+// command was in flight, the fresher read wins and the optimistic value is
+// discarded.
+func (ts *TankService) applyBoilerOutput(expectedUpdatedAt time.Time, temperature float64) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.statusUpdatedAt.IsZero() || !ts.statusUpdatedAt.Equal(expectedUpdatedAt) {
+		return
+	}
+	ts.status.Boiler.OutputTemperature = temperature
+}
+
+func (ts *TankService) applyHeatPumpRelay(expectedUpdatedAt time.Time, on bool) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.statusUpdatedAt.IsZero() || !ts.statusUpdatedAt.Equal(expectedUpdatedAt) {
+		return
+	}
+	ts.status.HeatPump.RelayOn = on
+}
+
+func (ts *TankService) applyRuleEnabled(expectedUpdatedAt time.Time, name string, enabled bool) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.rulesUpdatedAt.IsZero() || !ts.rulesUpdatedAt.Equal(expectedUpdatedAt) {
+		return
+	}
+	for i := range ts.rules {
+		canonical := ts.rules[i].Name
+		if spec, ok := models.LookupRule(canonical); ok {
+			canonical = spec.Name
+		}
+		if canonical == name {
+			ts.rules[i].IsEnabled = enabled
+			return
+		}
+	}
+}
+
+func (ts *TankService) applyConfigParam(expectedUpdatedAt time.Time, spec models.ConfigParamSpec, value int32) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.configUpdatedAt.IsZero() || !ts.configUpdatedAt.Equal(expectedUpdatedAt) {
+		return
+	}
+	spec.Apply(&ts.config, value)
+}
+
+// replaceConfig installs a freshly read configuration snapshot.
+func (ts *TankService) replaceConfig(config models.WaterTankConfig, updatedAt time.Time) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.config = config
+	ts.configUpdatedAt = updatedAt
 }
 
 // LastUpdated returns the most recent cache mutation time.

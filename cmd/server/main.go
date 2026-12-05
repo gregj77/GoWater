@@ -5,6 +5,7 @@ import (
 
 	"github.com/gregj77/GoWater/internal/api"
 	"github.com/gregj77/GoWater/internal/config"
+	grpcclient "github.com/gregj77/GoWater/internal/grpc"
 	"github.com/gregj77/GoWater/internal/metrics"
 	"github.com/gregj77/GoWater/internal/service"
 	"github.com/gregj77/GoWater/internal/version"
@@ -21,20 +22,6 @@ import (
 
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 )
-
-const RetryPolicy = `{
-    "methodConfig": [{
-        "name": [{"service": "rs485.ModbusDeviceService"}],
-        "waitForReady": true,
-        "retryPolicy": {
-            "MaxAttempts": 4,
-            "InitialBackoff": "1s",
-            "MaxBackoff": "10s",
-            "BackoffMultiplier": 2.0,
-            "RetryableStatusCodes": ["UNAVAILABLE"]
-        }
-    }]
-}`
 
 func main() {
 	startedAt := time.Now()
@@ -68,7 +55,6 @@ func main() {
 
 	conn, err := grpc.NewClient(cfg.GRPC.Address(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultServiceConfig(RetryPolicy),
 	)
 
 	if err != nil {
@@ -78,16 +64,19 @@ func main() {
 	defer conn.Close()
 
 	client := rs485.NewModbusDeviceServiceClient(conn)
-	rdr := service.NewStatusReader(client, cfg.Intervals)
+	rdr := service.NewStatusReaderWithRetry(client, cfg.Intervals, cfg.GRPC.ReadRetry)
 	rdr.ObserveStatusStreamAsync(ctx)
 
 	tankService := service.NewTankService(rdr)
+
+	tankClient := grpcclient.New(client, grpcclient.WithWriteRetry(cfg.GRPC.WriteRetry))
+	commander := service.NewTankCommander(tankClient, tankService)
 
 	controller := service.NewWaterTankController(client, rdr.PowerBalance)
 	controller.Init(ctx)
 
 	metrics.Register()
-	router := api.NewRouter(tankService, cfg.Intervals, startedAt)
+	router := api.NewRouter(tankService, commander, cfg.Intervals, startedAt)
 
 	go func() {
 		slog.Info("metrics server listening", "address", cfg.Metrics.Address())

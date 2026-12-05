@@ -50,6 +50,15 @@ var (
 		Help:    "HTTP request duration in seconds.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"method", "route"})
+	commandTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "watertank_command_total",
+		Help: "Total number of adapter write commands.",
+	}, []string{"command", "result"})
+	commandDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "watertank_command_duration_seconds",
+		Help:    "Adapter write command duration in seconds.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"command"})
 	schedulerExecuted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "watertank_scheduler_executed_total",
 		Help: "Total number of executed scheduler actions.",
@@ -74,6 +83,8 @@ func Register() {
 			ruleEnabled,
 			httpRequests,
 			httpDuration,
+			commandTotal,
+			commandDuration,
 			schedulerExecuted,
 			schedulerErrors,
 		)
@@ -104,6 +115,15 @@ func ObserveRules(rules []models.RuleStatus) {
 func ObserveHTTPRequest(method, route string, status int, seconds float64) {
 	httpRequests.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
 	httpDuration.WithLabelValues(method, route).Observe(seconds)
+}
+
+func ObserveCommand(command string, err error, seconds float64) {
+	result := "success"
+	if err != nil {
+		result = "error"
+	}
+	commandTotal.WithLabelValues(command, result).Inc()
+	commandDuration.WithLabelValues(command).Observe(seconds)
 }
 
 func ObserveSchedulerResult(action string, err error) {
