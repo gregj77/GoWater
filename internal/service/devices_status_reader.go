@@ -3,139 +3,279 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"github.com/gregj77/GoWater/internal/models"
-	"io"
 	"log/slog"
 	"strconv"
 	"time"
 
+	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
+	"google.golang.org/grpc"
+)
+
+// ModbusClient is the narrow interface required by StatusReader. It is
+// satisfied by rs485.ModbusDeviceServiceClient and can be faked in tests.
+type ModbusClient interface {
+	SubscribeForDeviceData(ctx context.Context, query *rs485.Query, opts ...grpc.CallOption) (grpc.ServerStreamingClient[rs485.Response], error)
+}
+
+const (
+	statusReadInterval  = 60 * time.Second
+	energyReadInterval  = 45 * time.Second
+	rulesReadInterval   = 600 * time.Second
+	configReadInterval  = 600 * time.Second
+	minReconnectBackoff = 1 * time.Second
+	maxReconnectBackoff = 30 * time.Second
 )
 
 type StatusReader struct {
 	PowerBalance <-chan int32
-	client       rs485.ModbusDeviceServiceClient
+	Status       <-chan models.WaterTankStatus
+	Rules        <-chan []models.RuleStatus
+	Config       <-chan models.WaterTankConfig
+
+	client       ModbusClient
 	powerBalance chan int32
+	status       chan models.WaterTankStatus
+	rules        chan []models.RuleStatus
+	config       chan models.WaterTankConfig
+
+	activeRules     []models.RuleStatus
+	enabledRules    []models.RuleStatus
+	waterTankConfig models.WaterTankConfig
 }
 
-func NewStatusReader(client rs485.ModbusDeviceServiceClient) *StatusReader {
-	ch := make(chan int32, 5)
-	return &StatusReader{client: client, PowerBalance: ch, powerBalance: ch}
+func NewStatusReader(client ModbusClient) *StatusReader {
+	powerBalance := make(chan int32, 5)
+	status := make(chan models.WaterTankStatus, 5)
+	rules := make(chan []models.RuleStatus, 5)
+	config := make(chan models.WaterTankConfig, 5)
+
+	return &StatusReader{
+		PowerBalance: powerBalance,
+		Status:       status,
+		Rules:        rules,
+		Config:       config,
+		client:       client,
+		powerBalance: powerBalance,
+		status:       status,
+		rules:        rules,
+		config:       config,
+	}
 }
 
 func (s *StatusReader) newStatusQuery() *rs485.Query {
-	waterTankStatusRequestDetails := &rs485.Request{
-		FunctionName:          rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS,
-		ReadIntervalInSeconds: 60,
-	}
-	waterTankRequest := &rs485.DeviceRequest{
-		DeviceName:   "WaterTank",
-		ReadRequests: []*rs485.Request{waterTankStatusRequestDetails},
-	}
-	energyBalanceRequestDetails := &rs485.Request{
-		FunctionName:          rs485.DeviceFunction_CURRENT_POWER,
-		ReadIntervalInSeconds: 45,
-	}
-	energyBalanceRequest := &rs485.DeviceRequest{
-		DeviceName:   "MainMeter",
-		ReadRequests: []*rs485.Request{energyBalanceRequestDetails},
+	waterTankRequests := []*rs485.Request{
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS, ReadIntervalInSeconds: uint32(statusReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES, ReadIntervalInSeconds: uint32(rulesReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES, ReadIntervalInSeconds: uint32(rulesReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_BOILER_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
 	}
 
-	query := &rs485.Query{
-		Request: []*rs485.DeviceRequest{waterTankRequest, energyBalanceRequest},
+	energyRequests := []*rs485.Request{
+		{FunctionName: rs485.DeviceFunction_CURRENT_POWER, ReadIntervalInSeconds: uint32(energyReadInterval.Seconds())},
 	}
 
-	return query
+	return &rs485.Query{
+		Request: []*rs485.DeviceRequest{
+			{DeviceName: "WaterTank", ReadRequests: waterTankRequests},
+			{DeviceName: "MainMeter", ReadRequests: energyRequests},
+		},
+	}
 }
 
+// ObserveStatusStreamAsync runs the reconnect loop in one goroutine. It retries
+// endlessly on subscribe errors, stream errors and EOF, with exponential backoff.
 func (s *StatusReader) ObserveStatusStreamAsync(ctx context.Context) {
 	go func() {
-		const (
-			minBackoff = 1 * time.Second
-			maxBackoff = 30 * time.Second
-		)
-		var currentBackoff = minBackoff
+		backoff := minReconnectBackoff
 
 		for {
-			stream, err := s.client.SubscribeForDeviceData(ctx, s.newStatusQuery())
+			if ctx.Err() != nil {
+				return
+			}
 
+			stream, err := s.client.SubscribeForDeviceData(ctx, s.newStatusQuery())
 			if err != nil {
 				if ctx.Err() != nil {
-					slog.Info("shutdown requested!")
 					return
 				}
-				if err != nil {
-					slog.Warn("cannot subscribe to remote service, retrying...", "err", err, "next_retry", currentBackoff)
-				}
-
+				slog.Warn("cannot subscribe to remote service, retrying...", "error", err, "backoff", backoff)
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(currentBackoff):
-					currentBackoff = time.Duration(currentBackoff * 2)
-					if currentBackoff > maxBackoff {
-						currentBackoff = maxBackoff
-					}
-					continue
+				case <-time.After(backoff):
 				}
+				backoff = nextBackoff(backoff)
+				continue
 			}
 
-			for {
-				response, err := stream.Recv()
-				if ctx.Err() != nil {
-					slog.Info("context closed due to app shutdown")
-					return
-				}
-				if err == io.EOF {
-					slog.Warn("remote shutdown, waiting for 30 seconds...", "err", err)
-					break
-				}
-				if err != nil {
-					slog.Error("unexpected error, waiting 30 seconds", "err", err)
-					break
-				}
+			// reset backoff after a successful subscription
+			backoff = minReconnectBackoff
 
-				switch response.FunctionName {
-				case rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS:
-					s.handleTankStatus(response)
-					break
-				case rs485.DeviceFunction_CURRENT_POWER:
-					s.handleCurrentEnergyBalance(response)
-					break
-				}
+			err = s.consumeStream(ctx, stream)
+			_ = stream.CloseSend()
+
+			if ctx.Err() != nil {
+				return
 			}
 
+			slog.Warn("remote stream broken, reconnecting...", "error", err, "backoff", backoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = nextBackoff(backoff)
 		}
 	}()
 }
 
-func (s *StatusReader) handleTankStatus(resp *rs485.Response) {
-	var state models.WaterTankStatus
-	if err := json.Unmarshal([]byte(resp.GetValue()), &state); err != nil {
-		slog.Error("cannot decode JSON", "err", err)
-		return
+func nextBackoff(current time.Duration) time.Duration {
+	next := current * 2
+	if next > maxReconnectBackoff {
+		return maxReconnectBackoff
 	}
-	go s.handleNewTankData(state)
+	return next
 }
 
-func (s *StatusReader) handleCurrentEnergyBalance(response *rs485.Response) {
-	val, err := strconv.ParseInt(response.Value, 10, 32)
+func (s *StatusReader) consumeStream(ctx context.Context, stream grpc.ServerStreamingClient[rs485.Response]) error {
+	for {
+		response, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		switch response.FunctionName {
+		case rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS:
+			s.handleTankStatus(response)
+		case rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES, rs485.DeviceFunction_WATER_TANK_ENABLED_RULES:
+			s.handleRules(response)
+		case rs485.DeviceFunction_CURRENT_POWER:
+			s.handleCurrentPower(response)
+		case rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG,
+			rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG,
+			rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG,
+			rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG,
+			rs485.DeviceFunction_WATER_TANK_BOILER_CFG:
+			s.handleConfigGroup(response)
+		}
+	}
+}
+
+func (s *StatusReader) handleTankStatus(response *rs485.Response) {
+	var status models.WaterTankStatus
+	if err := json.Unmarshal([]byte(response.GetValue()), &status); err != nil {
+		slog.Error("cannot decode tank status", "error", err)
+		return
+	}
+	s.publishStatus(status)
+}
+
+func (s *StatusReader) handleCurrentPower(response *rs485.Response) {
+	value, err := strconv.ParseInt(response.GetValue(), 10, 32)
 	if err != nil {
-		slog.Error("cannot parse value to float", "value", response.Value, "err", err)
+		slog.Error("cannot parse current power", "value", response.GetValue(), "error", err)
 		return
 	}
-	go s.handleNewEnergyBalance(int32(val))
+	s.publishPowerBalance(int32(value))
 }
 
-func (s *StatusReader) handleNewTankData(state models.WaterTankStatus) {
-	slog.Info("Nowe dane przetworzone", "state", state)
+func (s *StatusReader) handleRules(response *rs485.Response) {
+	var rules []models.RuleStatus
+	if err := json.Unmarshal([]byte(response.GetValue()), &rules); err != nil {
+		slog.Error("cannot decode rules", "error", err)
+		return
+	}
+
+	switch response.FunctionName {
+	case rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES:
+		s.activeRules = rules
+	case rs485.DeviceFunction_WATER_TANK_ENABLED_RULES:
+		s.enabledRules = rules
+	}
+
+	s.publishRules(models.MergeRules(s.activeRules, s.enabledRules))
 }
 
-func (s *StatusReader) handleNewEnergyBalance(reading int32) {
-	slog.Info("current energy balance", "balance", reading)
+func (s *StatusReader) handleConfigGroup(response *rs485.Response) {
+	value := []byte(response.GetValue())
+
+	switch response.FunctionName {
+	case rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG:
+		var config models.MinTempConfig
+		if err := json.Unmarshal(value, &config); err != nil {
+			slog.Error("cannot decode min temp config", "error", err)
+			return
+		}
+		s.waterTankConfig.MinTemp = config
+	case rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG:
+		var config models.HighProdConfig
+		if err := json.Unmarshal(value, &config); err != nil {
+			slog.Error("cannot decode high prod config", "error", err)
+			return
+		}
+		s.waterTankConfig.HighProd = config
+	case rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG:
+		var config models.LowTempBoostConfig
+		if err := json.Unmarshal(value, &config); err != nil {
+			slog.Error("cannot decode low temp boost config", "error", err)
+			return
+		}
+		s.waterTankConfig.LowTempBoost = config
+	case rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG:
+		var config models.DisplayConfig
+		if err := json.Unmarshal(value, &config); err != nil {
+			slog.Error("cannot decode display config", "error", err)
+			return
+		}
+		s.waterTankConfig.Display = config
+	case rs485.DeviceFunction_WATER_TANK_BOILER_CFG:
+		var config models.BoilerConfig
+		if err := json.Unmarshal(value, &config); err != nil {
+			slog.Error("cannot decode boiler config", "error", err)
+			return
+		}
+		s.waterTankConfig.Boiler = config
+	}
+
+	s.publishConfig(s.waterTankConfig)
+}
+
+func (s *StatusReader) publishStatus(status models.WaterTankStatus) {
 	select {
-	case s.powerBalance <- reading:
+	case s.status <- status:
 	default:
-		slog.Debug("power balance channel full")
+		slog.Debug("status channel full, dropping")
+	}
+}
+
+func (s *StatusReader) publishPowerBalance(watts int32) {
+	select {
+	case s.powerBalance <- watts:
+	default:
+		slog.Debug("power balance channel full, dropping")
+	}
+}
+
+func (s *StatusReader) publishRules(rules []models.RuleStatus) {
+	select {
+	case s.rules <- rules:
+	default:
+		slog.Debug("rules channel full, dropping")
+	}
+}
+
+func (s *StatusReader) publishConfig(config models.WaterTankConfig) {
+	select {
+	case s.config <- config:
+	default:
+		slog.Debug("config channel full, dropping")
 	}
 }
