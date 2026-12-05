@@ -22,13 +22,16 @@ func TestHandleTankStatus(t *testing.T) {
 
 	reader.handleTankStatus(&rs485.Response{
 		FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS,
-		Value:        `{"top":{"temperature":21.3,"status":"LOW"},"bottom":{"temperature":21.3,"status":"LOW"},"boiler":{"outputTemperature":90,"isRelayOn":true}}`,
+		Value:        `{"top":{"temperature":21.3,"status":"LOW"},"bottom":{"temperature":21.3,"status":"LOW"},"boiler":{"outputTemperature":90},"heatPump":{"relayOn":true}}`,
 	})
 
 	select {
 	case status := <-reader.Status:
 		if status.Top.Temperature != 21.3 || status.Top.Status != "LOW" {
 			t.Errorf("top = %+v", status.Top)
+		}
+		if !status.HeatPump.RelayOn {
+			t.Error("heat pump relay is off")
 		}
 	default:
 		t.Fatal("status was not published")

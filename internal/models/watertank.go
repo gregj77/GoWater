@@ -1,10 +1,11 @@
 package models
 
-// WaterTankStatus jest modelem odpowiedzi WATER_TANK_COMBINED_STATUS.
+// WaterTankStatus is the WATER_TANK_COMBINED_STATUS response model.
 type WaterTankStatus struct {
-	Top    SensorStatus `json:"top"`
-	Bottom SensorStatus `json:"bottom"`
-	Boiler BoilerStatus `json:"boiler"`
+	Top      SensorStatus   `json:"top"`
+	Bottom   SensorStatus   `json:"bottom"`
+	Boiler   BoilerOutput   `json:"boiler"`
+	HeatPump HeatPumpStatus `json:"heatPump"`
 }
 
 type SensorStatus struct {
@@ -12,9 +13,14 @@ type SensorStatus struct {
 	Status      string  `json:"status"`
 }
 
-type BoilerStatus struct {
+// BoilerOutput is the analog gas boiler temperature (90 = OFF).
+type BoilerOutput struct {
 	OutputTemperature float64 `json:"outputTemperature"`
-	IsRelayOn         bool    `json:"isRelayOn"`
+}
+
+// HeatPumpStatus is the heat pump relay state.
+type HeatPumpStatus struct {
+	RelayOn bool `json:"relayOn"`
 }
 
 // RuleStatus jest pojedynczą regułą zwróconą przez WATER_TANK_ACTIVE_RULES

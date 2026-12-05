@@ -35,6 +35,7 @@ func defaultReadIntervals() config.ReadIntervals {
 
 type StatusReader struct {
 	PowerBalance <-chan int32
+	Energy       <-chan int32
 	Status       <-chan models.WaterTankStatus
 	Rules        <-chan []models.RuleStatus
 	Config       <-chan models.WaterTankConfig
@@ -42,6 +43,7 @@ type StatusReader struct {
 	client       ModbusClient
 	intervals    config.ReadIntervals
 	powerBalance chan int32
+	energy       chan int32
 	status       chan models.WaterTankStatus
 	rules        chan []models.RuleStatus
 	config       chan models.WaterTankConfig
@@ -58,18 +60,21 @@ func NewStatusReader(client ModbusClient, intervals ...config.ReadIntervals) *St
 	}
 
 	powerBalance := make(chan int32, 5)
+	energy := make(chan int32, 5)
 	status := make(chan models.WaterTankStatus, 5)
 	rules := make(chan []models.RuleStatus, 5)
 	config := make(chan models.WaterTankConfig, 5)
 
 	return &StatusReader{
 		PowerBalance: powerBalance,
+		Energy:       energy,
 		Status:       status,
 		Rules:        rules,
 		Config:       config,
 		client:       client,
 		intervals:    interval,
 		powerBalance: powerBalance,
+		energy:       energy,
 		status:       status,
 		rules:        rules,
 		config:       config,
@@ -188,6 +193,14 @@ func (s *StatusReader) handleTankStatus(response *rs485.Response) {
 		slog.Error("cannot decode tank status", "error", err)
 		return
 	}
+	slog.Debug("tank status updated",
+		"top_temperature_celsius", status.Top.Temperature,
+		"top_status", status.Top.Status,
+		"bottom_temperature_celsius", status.Bottom.Temperature,
+		"bottom_status", status.Bottom.Status,
+		"boiler_output_temperature_celsius", status.Boiler.OutputTemperature,
+		"heat_pump_relay_on", status.HeatPump.RelayOn,
+	)
 	s.publishStatus(status)
 }
 
@@ -197,6 +210,7 @@ func (s *StatusReader) handleCurrentPower(response *rs485.Response) {
 		slog.Error("cannot parse current power", "value", response.GetValue(), "error", err)
 		return
 	}
+	slog.Debug("current power updated", "watts", value)
 	s.publishPowerBalance(int32(value))
 }
 
@@ -214,6 +228,7 @@ func (s *StatusReader) handleRules(response *rs485.Response) {
 		s.enabledRules = rules
 	}
 
+	slog.Debug("rules updated", "count", len(rules), "source", response.FunctionName.String())
 	s.publishRules(models.MergeRules(s.activeRules, s.enabledRules))
 }
 
@@ -258,6 +273,7 @@ func (s *StatusReader) handleConfigGroup(response *rs485.Response) {
 		s.waterTankConfig.Boiler = config
 	}
 
+	slog.Debug("config group updated", "group", response.FunctionName.String())
 	s.publishConfig(s.waterTankConfig)
 }
 
@@ -274,6 +290,11 @@ func (s *StatusReader) publishPowerBalance(watts int32) {
 	case s.powerBalance <- watts:
 	default:
 		slog.Debug("power balance channel full, dropping")
+	}
+	select {
+	case s.energy <- watts:
+	default:
+		slog.Debug("energy channel full, dropping")
 	}
 }
 

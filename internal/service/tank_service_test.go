@@ -20,11 +20,12 @@ func TestTankServiceConsumes(t *testing.T) {
 	reader.config <- models.WaterTankConfig{
 		MinTemp: models.MinTempConfig{Trigger: 35, Target: 45},
 	}
+	reader.energy <- 150
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		status := ts.GetStatus()
-		if status.Top.Temperature != 21.3 {
+		if status.Top.Temperature != 21.3 || ts.GetEnergy() != 150 {
 			time.Sleep(time.Millisecond)
 			continue
 		}
@@ -36,6 +37,9 @@ func TestTankServiceConsumes(t *testing.T) {
 		config := ts.GetConfig()
 		if config.MinTemp.Trigger != 35 || config.MinTemp.Target != 45 {
 			t.Fatalf("config = %+v", config)
+		}
+		if ts.GetEnergy() != 150 {
+			t.Fatalf("energy = %d, want 150", ts.GetEnergy())
 		}
 		return
 	}

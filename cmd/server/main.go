@@ -5,6 +5,7 @@ import (
 
 	"github.com/gregj77/GoWater/internal/api"
 	"github.com/gregj77/GoWater/internal/config"
+	"github.com/gregj77/GoWater/internal/metrics"
 	"github.com/gregj77/GoWater/internal/service"
 	"github.com/gregj77/GoWater/internal/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -65,10 +66,6 @@ func main() {
 		return
 	}
 
-	// Metrics and health endpoints.
-	http.Handle("/metrics", promhttp.Handler())
-	http.HandleFunc("/health", api.HealthHandler(startedAt))
-
 	conn, err := grpc.NewClient(cfg.GRPC.Address(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(RetryPolicy),
@@ -84,15 +81,24 @@ func main() {
 	rdr := service.NewStatusReader(client, cfg.Intervals)
 	rdr.ObserveStatusStreamAsync(ctx)
 
-	// Cache starts consuming the reader channels; wired to REST in A5.
-	service.NewTankService(rdr)
+	tankService := service.NewTankService(rdr)
 
 	controller := service.NewWaterTankController(client, rdr.PowerBalance)
 	controller.Init(ctx)
 
+	metrics.Register()
+	router := api.NewRouter(tankService, cfg.Intervals, startedAt)
+
+	go func() {
+		slog.Info("metrics server listening", "address", cfg.Metrics.Address())
+		if err := http.ListenAndServe(cfg.Metrics.Address(), promhttp.Handler()); err != nil {
+			log.Fatal(err)
+		}
+	}()
+
 	go func() {
 		slog.Info("HTTP server listening", "address", cfg.HTTP.Address())
-		if err := http.ListenAndServe(cfg.HTTP.Address(), nil); err != nil {
+		if err := http.ListenAndServe(cfg.HTTP.Address(), router); err != nil {
 			log.Fatal(err)
 		}
 	}()

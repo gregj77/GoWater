@@ -83,7 +83,8 @@ func newTestClient(t *testing.T, responses map[rs485.DeviceFunction]string) (Cli
 const statusJSON = `{
   "top": {"temperature": 21.3, "status": "LOW"},
   "bottom": {"temperature": 21.3, "status": "LOW"},
-  "boiler": {"outputTemperature": 90.0, "isRelayOn": true}
+  "boiler": {"outputTemperature": 90.0},
+  "heatPump": {"relayOn": true}
 }`
 
 const activeRulesJSON = `[
@@ -118,7 +119,7 @@ func TestGetStatus(t *testing.T) {
 	if status.Bottom.Temperature != 21.3 || status.Bottom.Status != "LOW" {
 		t.Errorf("bottom = %+v", status.Bottom)
 	}
-	if status.Boiler.OutputTemperature != 90.0 || !status.Boiler.IsRelayOn {
+	if status.Boiler.OutputTemperature != 90.0 || !status.HeatPump.RelayOn {
 		t.Errorf("boiler = %+v", status.Boiler)
 	}
 }

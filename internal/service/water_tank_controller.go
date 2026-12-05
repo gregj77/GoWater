@@ -25,6 +25,7 @@ func (w *WaterTankController) Init(ctx context.Context) {
 			var cmd *rs485.Command = nil
 			select {
 			case reading := <-w.powerBalance:
+				slog.Debug("energy balance received", "watts", reading)
 				cmd = &rs485.Command{
 					DeviceName: "WaterTank",
 					Command:    rs485.DeviceCommand_NOTIFY_WATER_TANK_WITH_ENERGY_BALANCE,
@@ -45,7 +46,7 @@ func (w *WaterTankController) Init(ctx context.Context) {
 				}
 
 				if *res.Success {
-					slog.Debug("command applied successfully!")
+					slog.Debug("energy balance applied", "watts", cmd.GetIntPayload())
 				} else {
 					slog.Warn("failed to send command", "responseMsg", *res.Message)
 				}

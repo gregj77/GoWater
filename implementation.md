@@ -255,16 +255,21 @@ Daje m.in.: `go_goroutines`, `go_memstats_*`, `process_cpu_seconds_total`,
 | :--- | :--- | :--- | :--- |
 | `watertank_top_temperature_celsius` | — | rejestr 0 (`status.top.temperature`) | Temperatura górna zbiornika |
 | `watertank_bottom_temperature_celsius` | — | rejestr 1 (`status.bottom.temperature`) | Temperatura dolna zbiornika |
-| `watertank_boiler_relay_on` | — | rejestr 2 (`status.boiler.isRelayOn`) | Stan przekaźnika kotła (`0`/`1`) |
-| `watertank_requested_temperature_celsius` | — | rejestr 2 (`status.boiler.outputTemperature`) | Temperatura zadana kotła (wartość na MCP41010); `90` = OFF |
+| `watertank_heat_pump_relay_on` | — | rejestr 2 (`status.heatPump.relayOn`) | Stan przekaźnika pompy ciepła (`0`/`1`) |
+| `watertank_requested_temperature_celsius` | — | rejestr 2 (`status.boiler.outputTemperature`) | Temperatura zadana pieca gazowego (analogowe wyjście MCP41010); `90` = OFF |
 | `watertank_rule_active` | `rule_id`, `rule_name` | `ACTIVE_RULES` (rejestr 3) | Czy reguła jest aktywna (`0`/`1`) |
 | `watertank_rule_enabled` | `rule_id`, `rule_name` | `ENABLED_RULES` (rejestr 6) | Czy reguła jest włączona (`0`/`1`) |
 
 **Uwaga:** `watertank_requested_temperature_celsius` pochodzi z rejestru 2
 (`BOILER_CONTROL_REGISTER`). MCP41010 emuluje czujnik NTC, więc wartość ta
 reprezentuje temperaturę, którą ESP32 aktualnie wystawia na potencjometrze
-(setpoint kotła, z uwzględnieniem rampingu `BoilerControlRule`). Nie jest to
+(setpoint pieca gazowego, z uwzględnieniem rampingu `BoilerControlRule`). Nie jest to
 fizycznie zmierzona temperatura wyjściowa.
+
+**Kontrakt docelowy:** adapter powinien zwracać `boiler.outputTemperature`
+(analogowa temperatura dla pieca gazowego; `90` = OFF) oraz
+`heatPump.relayOn` (stan przekaźnika pompy ciepła), bez `boiler.isRelayOn`.
+GoWater nie utrzymuje fallbacku dla starego kształtu.
 
 Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 - temperatury/boiler – co ~60 s,
