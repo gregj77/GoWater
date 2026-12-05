@@ -34,6 +34,20 @@ jobs:
       - name: Download modules
         run: go mod download
 
+      - name: Compute build metadata
+        id: build_meta
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            version="0.0.0-pr.${{ github.event.pull_request.number }}.${{ github.run_number }}"
+          else
+            version="v0.1.${{ github.run_number }}"
+          fi
+          commit="$(git rev-parse --short=7 HEAD)"
+          build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${build_time}" >> "$GITHUB_OUTPUT"
+
       - name: Check formatting
         run: |
           unformatted="$(gofmt -l .)"
@@ -51,3 +65,16 @@ jobs:
 
       - name: Test
         run: go test -race -count=1 ./...
+
+      - name: Build binary
+        run: |
+          go build -trimpath \
+            -ldflags "-X github.com/gregj77/GoWater/internal/version.Version=${{ steps.build_meta.outputs.version }} -X github.com/gregj77/GoWater/internal/version.Commit=${{ steps.build_meta.outputs.commit }} -X github.com/gregj77/GoWater/internal/version.BuildTime=${{ steps.build_meta.outputs.build_time }}" \
+            -o gowater ./cmd/server
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: gowater-${{ steps.build_meta.outputs.version }}
+          path: gowater
+          if-no-files-found: error

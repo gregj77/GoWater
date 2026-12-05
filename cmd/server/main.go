@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
-	"fmt"
 
+	"github.com/gregj77/GoWater/internal/api"
 	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/service"
+	"github.com/gregj77/GoWater/internal/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -35,6 +36,7 @@ const RetryPolicy = `{
 }`
 
 func main() {
+	startedAt := time.Now()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -55,7 +57,7 @@ func main() {
 	slog.SetDefault(logger)
 
 	// Logowanie na konsolę (zgodnie z wymogiem Docker logs)
-	slog.Info("Starting service...")
+	slog.Info("Starting service...", "version", version.Version, "commit", version.Commit)
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -63,12 +65,9 @@ func main() {
 		return
 	}
 
-	// Endpoint dla metryk i healthchecka
+	// Metrics and health endpoints.
 	http.Handle("/metrics", promhttp.Handler())
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, "OK")
-	})
+	http.HandleFunc("/health", api.HealthHandler(startedAt))
 
 	conn, err := grpc.NewClient(cfg.GRPC.Address(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
