@@ -164,11 +164,11 @@ func TestGetRulesMergesActiveAndEnabled(t *testing.T) {
 
 func TestGetConfig(t *testing.T) {
 	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
-		rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG:        minTempJSON,
-		rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG:       highProdJSON,
-		rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG:  lowTempJSON,
-		rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG:         displayJSON,
-		rs485.DeviceFunction_WATER_TANK_BOILER_CFG:          boilerJSON,
+		rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG:       minTempJSON,
+		rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG:      highProdJSON,
+		rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG: lowTempJSON,
+		rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG:        displayJSON,
+		rs485.DeviceFunction_WATER_TANK_BOILER_CFG:         boilerJSON,
 	})
 
 	config, err := client.GetConfig(context.Background())

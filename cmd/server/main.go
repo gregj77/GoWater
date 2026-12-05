@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+
+	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/service"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
@@ -53,7 +55,13 @@ func main() {
 	slog.SetDefault(logger)
 
 	// Logowanie na konsolę (zgodnie z wymogiem Docker logs)
-	slog.Info("Uruchamianie serwisu...")
+	slog.Info("Starting service...")
+
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("invalid configuration", "error", err)
+		return
+	}
 
 	// Endpoint dla metryk i healthchecka
 	http.Handle("/metrics", promhttp.Handler())
@@ -62,7 +70,7 @@ func main() {
 		fmt.Fprint(w, "OK")
 	})
 
-	conn, err := grpc.NewClient("localhost:9090",
+	conn, err := grpc.NewClient(cfg.GRPC.Address(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(RetryPolicy),
 	)
@@ -74,20 +82,23 @@ func main() {
 	defer conn.Close()
 
 	client := rs485.NewModbusDeviceServiceClient(conn)
-	rdr := service.NewStatusReader(client)
+	rdr := service.NewStatusReader(client, cfg.Intervals)
 	rdr.ObserveStatusStreamAsync(ctx)
+
+	// Cache starts consuming the reader channels; wired to REST in A5.
+	service.NewTankService(rdr)
 
 	controller := service.NewWaterTankController(client, rdr.PowerBalance)
 	controller.Init(ctx)
 
 	go func() {
-		slog.Info("Serwer HTTP (Metrics/Health) na porcie :8080")
-		if err := http.ListenAndServe(":8088", nil); err != nil {
+		slog.Info("HTTP server listening", "address", cfg.HTTP.Address())
+		if err := http.ListenAndServe(cfg.HTTP.Address(), nil); err != nil {
 			log.Fatal(err)
 		}
 	}()
 
 	// Graceful shutdown
 	<-ctx.Done()
-	slog.Info("Zamykanie aplikacji...")
+	slog.Info("closing...")
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 	"google.golang.org/grpc"
@@ -19,13 +20,18 @@ type ModbusClient interface {
 }
 
 const (
-	statusReadInterval  = 60 * time.Second
-	energyReadInterval  = 45 * time.Second
-	rulesReadInterval   = 600 * time.Second
-	configReadInterval  = 600 * time.Second
 	minReconnectBackoff = 1 * time.Second
 	maxReconnectBackoff = 30 * time.Second
 )
+
+func defaultReadIntervals() config.ReadIntervals {
+	return config.ReadIntervals{
+		Status: 60 * time.Second,
+		Energy: 45 * time.Second,
+		Rules:  600 * time.Second,
+		Config: 600 * time.Second,
+	}
+}
 
 type StatusReader struct {
 	PowerBalance <-chan int32
@@ -34,6 +40,7 @@ type StatusReader struct {
 	Config       <-chan models.WaterTankConfig
 
 	client       ModbusClient
+	intervals    config.ReadIntervals
 	powerBalance chan int32
 	status       chan models.WaterTankStatus
 	rules        chan []models.RuleStatus
@@ -44,7 +51,12 @@ type StatusReader struct {
 	waterTankConfig models.WaterTankConfig
 }
 
-func NewStatusReader(client ModbusClient) *StatusReader {
+func NewStatusReader(client ModbusClient, intervals ...config.ReadIntervals) *StatusReader {
+	interval := defaultReadIntervals()
+	if len(intervals) > 0 {
+		interval = intervals[0]
+	}
+
 	powerBalance := make(chan int32, 5)
 	status := make(chan models.WaterTankStatus, 5)
 	rules := make(chan []models.RuleStatus, 5)
@@ -56,6 +68,7 @@ func NewStatusReader(client ModbusClient) *StatusReader {
 		Rules:        rules,
 		Config:       config,
 		client:       client,
+		intervals:    interval,
 		powerBalance: powerBalance,
 		status:       status,
 		rules:        rules,
@@ -65,18 +78,18 @@ func NewStatusReader(client ModbusClient) *StatusReader {
 
 func (s *StatusReader) newStatusQuery() *rs485.Query {
 	waterTankRequests := []*rs485.Request{
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS, ReadIntervalInSeconds: uint32(statusReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES, ReadIntervalInSeconds: uint32(rulesReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES, ReadIntervalInSeconds: uint32(rulesReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
-		{FunctionName: rs485.DeviceFunction_WATER_TANK_BOILER_CFG, ReadIntervalInSeconds: uint32(configReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS, ReadIntervalInSeconds: uint32(s.intervals.Status.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES, ReadIntervalInSeconds: uint32(s.intervals.Rules.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES, ReadIntervalInSeconds: uint32(s.intervals.Rules.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG, ReadIntervalInSeconds: uint32(s.intervals.Config.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG, ReadIntervalInSeconds: uint32(s.intervals.Config.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG, ReadIntervalInSeconds: uint32(s.intervals.Config.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG, ReadIntervalInSeconds: uint32(s.intervals.Config.Seconds())},
+		{FunctionName: rs485.DeviceFunction_WATER_TANK_BOILER_CFG, ReadIntervalInSeconds: uint32(s.intervals.Config.Seconds())},
 	}
 
 	energyRequests := []*rs485.Request{
-		{FunctionName: rs485.DeviceFunction_CURRENT_POWER, ReadIntervalInSeconds: uint32(energyReadInterval.Seconds())},
+		{FunctionName: rs485.DeviceFunction_CURRENT_POWER, ReadIntervalInSeconds: uint32(s.intervals.Energy.Seconds())},
 	}
 
 	return &rs485.Query{

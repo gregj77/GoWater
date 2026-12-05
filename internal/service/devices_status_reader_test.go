@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 )
 
@@ -52,7 +53,7 @@ func TestHandleCurrentPower(t *testing.T) {
 	}
 }
 
-func TestHandleMalformedJSONDoesNotPanic(t *testing.T) {
+func TestHandleMalformedTankStatus(t *testing.T) {
 	reader := NewStatusReader(nil)
 
 	reader.handleTankStatus(&rs485.Response{
@@ -66,4 +67,79 @@ func TestHandleMalformedJSONDoesNotPanic(t *testing.T) {
 	default:
 		// expected: malformed input is logged and dropped
 	}
+}
+
+func TestHandleRules(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleRules(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES,
+		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":true,"isEnabled":null}]`,
+	})
+	reader.handleRules(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES,
+		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":null,"isEnabled":true},{"id":2,"name":"HIGH_PRODUCTION","isActive":null,"isEnabled":true}]`,
+	})
+
+	var rules []models.RuleStatus
+	for i := 0; i < 2; i++ {
+		select {
+		case rules = <-reader.Rules:
+		default:
+			t.Fatalf("rules was not published on iteration %d", i)
+		}
+	}
+
+	if len(rules) != 2 {
+		t.Fatalf("len(rules) = %d, want 2", len(rules))
+	}
+	if rule := findRule(rules, 1); rule == nil || !rule.IsActive || !rule.IsEnabled {
+		t.Errorf("rule 1 = %+v", rule)
+	}
+	if rule := findRule(rules, 2); rule == nil || rule.IsActive || !rule.IsEnabled {
+		t.Errorf("rule 2 = %+v", rule)
+	}
+}
+
+func TestHandleMalformedRules(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleRules(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES,
+		Value:        "not-json",
+	})
+
+	select {
+	case rules := <-reader.Rules:
+		t.Errorf("unexpected rules published: %+v", rules)
+	default:
+		// expected: malformed input is logged and dropped
+	}
+}
+
+func TestHandleConfigGroup(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleConfigGroup(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG,
+		Value:        `{"trigger":35,"target":45}`,
+	})
+
+	select {
+	case config := <-reader.Config:
+		if config.MinTemp.Trigger != 35 || config.MinTemp.Target != 45 {
+			t.Errorf("minTemp = %+v", config.MinTemp)
+		}
+	default:
+		t.Fatal("config was not published")
+	}
+}
+
+func findRule(rules []models.RuleStatus, id int) *models.RuleStatus {
+	for i := range rules {
+		if rules[i].ID == id {
+			return &rules[i]
+		}
+	}
+	return nil
 }
