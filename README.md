@@ -157,12 +157,31 @@ Ubuntu. The UI has no separate test runner; its static files are covered by
 
 ## Docker
 
+The image is published to **Docker Hub** by the Docker steps in
+`.github/workflows/go-ci.yml` (after the build and tests) — on push to `main` as
+`latest` + the version, on pull requests as `debug` + `<version>-SNAPSHOT` —
+built for `linux/amd64` and `linux/arm64`:
+
 ```powershell
-docker build -t gowater .
-docker run --rm -p 8088:8088 -p 9091:9091 gowater
+docker run --rm -p 8088:8088 -p 9091:9091 `
+  -e GOWATER_GRPC_HOST=host.docker.internal `
+  -v ${PWD}/schedules:/home/appuser/schedules `
+  pejs77/gowater:latest
 ```
 
-The image is built in one Go stage and one minimal Alpine stage; the UI is
-already inside the binary. The container healthcheck calls `GET /health` on
-port `8088`. Mount a volume on the schedules directory to keep schedules across
-container recreations, e.g. `-v gowater-schedules:/home/appuser/schedules`.
+`docker-compose.yml` wraps the same thing (and can build from source with
+`docker compose up --build`):
+
+```powershell
+docker compose up
+```
+
+The workflow needs two repository secrets: `DOCKER_USER` and `DOCKER_PASSWORD`
+(a Docker Hub access token). Notes:
+
+- `tzdata` is installed, so per-schedule cron timezones (`Europe/Warsaw`) work.
+- The runtime user is `appuser` (uid `10001`), so a bind-mounted schedules
+  directory must be writable by that uid on Linux.
+- `VERSION` is passed as a build arg, so `/health` (and the footer) report the
+  released version instead of `dev`.
+- The container healthcheck calls `GET /health` on port `8088`.

@@ -333,7 +333,7 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | `devices_status_reader.go` | Subskrypcja `WATER_TANK_STATUS` (60 s) + grupy config; reguły **nie są strumieniowane** (odczyt `WATER_TANK_RULE_STATE` na żądanie w `TankCommander.RefreshRules`) |
 | `water_tank_controller.go` | Forwarduje bilans energii z tickerem (interwał = energy): przy ciszy wysyła neutralne `0 W` przez 5 kolejnych interwałów, potem przestaje; każdy odczyt resetuje licznik |
 | `cmd/server/main.go` | Integracja: `grpc.Client`, `TankService`, REST router, rejestracja metryk |
-| `Dockerfile` | Build Go (UI jest embedowane przez `embed.FS`, bez etapu Node) |
+| `Dockerfile` | Build Go (UI jest embedowane przez `embed.FS`, bez etapu Node), `VERSION` przez `-ldflags`; obraz publikowany do Docker Hub krokami w `.github/workflows/go-ci.yml` |
 
 ### Nowe moduły
 
