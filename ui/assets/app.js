@@ -244,13 +244,19 @@
     energy: null,
     energyHistory: [],
     energyHistoryCapacity: ENERGY_HISTORY_LIMIT,
+    schedules: null,
+    schedulesDir: "",
+    schedulesLoadedAt: null,
+    scheduleForm: { mode: "create", id: null },
     configGroup: STANDALONE_CONFIG_GROUPS[0].key,
     expandedRules: {},
     lastUpdateAt: null,
     pending: {
       reset: false,
       rules: {},
-      config: {}
+      config: {},
+      schedule: {},
+      scheduleSave: false
     },
     connection: "waiting",
     toastTimer: null
@@ -976,6 +982,34 @@ function temperaturePercent(value) {
     $section.appendTo($tooltip);
   }
 
+  const CRON_FIELD_LEGEND = "minute 0-59 · hour 0-23 · day 1-31 · month 1-12 · weekday 0-6 (0 = Sunday)";
+  const CRON_EXAMPLES = [
+    { expr: "0 18 * * *", text: "Every day at 18:00" },
+    { expr: "0 0 15 10 *", text: "15 October at 00:00 — every year (season start)" },
+    { expr: "0 0 15 3 *", text: "15 March at 00:00 — every year (season end)" },
+    { expr: "30 6 * * 1", text: "Every Monday at 06:30" }
+  ];
+
+  // Places a tooltip under its anchor, flipping above when there is no room.
+  function positionTooltip($tooltip, $anchor) {
+    const anchorElement = $anchor && $anchor[0];
+    const tooltipElement = $tooltip && $tooltip[0];
+    if (!anchorElement || !tooltipElement) return;
+
+    const anchorRect = anchorElement.getBoundingClientRect();
+    const tooltipRect = tooltipElement.getBoundingClientRect();
+    const margin = 12;
+    let left = anchorRect.left + anchorRect.width / 2 - tooltipRect.width / 2;
+    left = clamp(left, margin, Math.max(margin, window.innerWidth - tooltipRect.width - margin));
+    let top = anchorRect.bottom + 8;
+    if (top + tooltipRect.height > window.innerHeight - margin) {
+      top = anchorRect.top - tooltipRect.height - 8;
+    }
+    top = clamp(top, margin, Math.max(margin, window.innerHeight - tooltipRect.height - margin));
+
+    $tooltip.css({ left: left + "px", top: top + "px", visibility: "visible" });
+  }
+
   function showRuleTooltip(rule, $anchor) {
     const info = ruleInfo(rule);
     const $tooltip = $("#rule-tooltip").empty();
@@ -993,18 +1027,7 @@ function temperaturePercent(value) {
     }
 
     $tooltip.prop("hidden", false).css({ visibility: "hidden", left: "0px", top: "0px" });
-    const anchorRect = $anchor[0].getBoundingClientRect();
-    const tooltipRect = $tooltip[0].getBoundingClientRect();
-    const margin = 12;
-    let left = anchorRect.left + anchorRect.width / 2 - tooltipRect.width / 2;
-    left = clamp(left, margin, Math.max(margin, window.innerWidth - tooltipRect.width - margin));
-    let top = anchorRect.bottom + 8;
-    if (top + tooltipRect.height > window.innerHeight - margin) {
-      top = anchorRect.top - tooltipRect.height - 8;
-    }
-    top = clamp(top, margin, Math.max(margin, window.innerHeight - tooltipRect.height - margin));
-
-    $tooltip.css({ left: left + "px", top: top + "px", visibility: "visible" });
+    positionTooltip($tooltip, $anchor);
     if (activeRuleTooltip) activeRuleTooltip.attr("aria-expanded", "false");
     activeRuleTooltip = $anchor;
     $anchor.attr("aria-expanded", "true");
@@ -1016,6 +1039,48 @@ function temperaturePercent(value) {
       activeRuleTooltip = null;
     }
     $("#rule-tooltip").prop("hidden", true).empty();
+  }
+
+  // Help popover for the cron expression field: field legend + worked examples.
+  let activeCronTooltip = null;
+
+  function showCronTooltip($anchor) {
+    const $tooltip = $("#schedule-tooltip").empty();
+
+    $("<h4>").text("Cron expression").appendTo($tooltip);
+    $("<div>").addClass("tooltip-meta")
+      .text("Five fields: minute hour day-of-month month day-of-week")
+      .appendTo($tooltip);
+
+    appendTooltipSection($tooltip, "Ranges", CRON_FIELD_LEGEND);
+
+    const $section = $("<div>").addClass("tooltip-section");
+    $("<strong>").text("Examples").appendTo($section);
+    CRON_EXAMPLES.forEach((example) => {
+      const $row = $("<div>").addClass("tooltip-config-row");
+      $("<span>").text(example.text).appendTo($row);
+      $("<strong>").text(example.expr).appendTo($row);
+      $row.appendTo($section);
+    });
+    $section.appendTo($tooltip);
+
+    $("<div>").addClass("tooltip-note")
+      .text("Shortcuts @hourly, @daily and @midnight also work. When both day fields are set, either one may match.")
+      .appendTo($tooltip);
+
+    $tooltip.prop("hidden", false).css({ visibility: "hidden", left: "0px", top: "0px" });
+    positionTooltip($tooltip, $anchor);
+    if (activeCronTooltip) activeCronTooltip.attr("aria-expanded", "false");
+    activeCronTooltip = $anchor;
+    $anchor.attr("aria-expanded", "true");
+  }
+
+  function hideCronTooltip() {
+    if (activeCronTooltip) {
+      activeCronTooltip.attr("aria-expanded", "false");
+      activeCronTooltip = null;
+    }
+    $("#schedule-tooltip").prop("hidden", true).empty();
   }
 
   function attachRuleInfoHandlers(rule, $button) {
@@ -1039,6 +1104,16 @@ function temperaturePercent(value) {
         if (event.key === "Escape") hideRuleTooltip();
       });
     $(window).off(".ruleTooltip").on("scroll.ruleTooltip resize.ruleTooltip", hideRuleTooltip);
+
+    $(document)
+      .off(".scheduleHelp")
+      .on("click.scheduleHelp", (event) => {
+        if (!$(event.target).closest("#cron-help, #schedule-tooltip").length) hideCronTooltip();
+      })
+      .on("keydown.scheduleHelp", (event) => {
+        if (event.key === "Escape") hideCronTooltip();
+      });
+    $(window).off(".scheduleHelp").on("scroll.scheduleHelp resize.scheduleHelp", hideCronTooltip);
   }
 
   function renderRules() {
@@ -1260,6 +1335,308 @@ function temperaturePercent(value) {
       });
   }
 
+  // --- Schedules (one JSON file per entry) --------------------------------
+
+  function formatDateTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return new Intl.DateTimeFormat("en-GB", { dateStyle: "short", timeStyle: "short" }).format(date);
+  }
+
+  function scheduleTriggerText(schedule) {
+    const trigger = (schedule && schedule.trigger) || {};
+    if (String(trigger.type).toLowerCase() === "once") {
+      return "once · " + formatDateTime(trigger.at);
+    }
+    const timezone = trigger.timezone ? trigger.timezone : "Europe/Warsaw";
+    return "cron · " + (trigger.expr || "—") + " · " + timezone;
+  }
+
+  function scheduleActionText(schedule) {
+    const action = (schedule && schedule.action) || {};
+    return (action.enabled === false ? "disable " : "enable ") + (action.rule || "—");
+  }
+
+  // Next activation. A one-shot has none once its instant passed: it either ran
+  // (lastRun is set) or expired while GoWater was offline.
+  function scheduleNextRunText(schedule) {
+    if (!schedule) return "—";
+    if (schedule.nextRun) return formatDateTime(schedule.nextRun);
+    const once = schedule.trigger && String(schedule.trigger.type).toLowerCase() === "once";
+    if (!once) return "—";
+    return schedule.lastRun ? "ran " + formatDateTime(schedule.lastRun) : "expired";
+  }
+
+  function schedulesMetaText() {
+    if (!state.schedulesLoadedAt) return "not loaded yet";
+    const count = Array.isArray(state.schedules) ? state.schedules.length : 0;
+    return "loaded " + formatTime(state.schedulesLoadedAt) + " · " + count + " file(s)";
+  }
+
+  function renderSchedules() {
+    const schedules = Array.isArray(state.schedules) ? state.schedules : [];
+    const $body = $("#schedules-body").empty();
+
+    $("#schedules-dir").text(state.schedulesDir || "—");
+    $("#schedules-meta").text(schedulesMetaText());
+
+    if (!schedules.length) {
+      $("#schedules-empty").prop("hidden", false);
+      $("#schedules-count").text("—").removeClass("badge--on badge--off").addClass("badge--neutral");
+      return;
+    }
+    $("#schedules-empty").prop("hidden", true);
+
+    schedules.forEach((schedule) => {
+      const pending = Boolean(state.pending.schedule[schedule.id]);
+      const $row = $("<tr>").attr("data-schedule", schedule.id);
+
+      const $nameLine = $("<div>").addClass("rule-name-line");
+      $("<span>").addClass("rule-name-text").text(schedule.name || schedule.id).appendTo($nameLine);
+      if (schedule.trigger && String(schedule.trigger.type).toLowerCase() === "once") {
+        $("<span>").addClass("rule-one-shot").text("one-shot").appendTo($nameLine);
+      }
+      const $nameCell = $("<td>").append(
+        $("<div>").addClass("rule-name").append(
+          $nameLine,
+          $("<span>").addClass("rule-id").text(schedule.id),
+          $("<span>").addClass("schedule-action").text("→ " + scheduleActionText(schedule))
+        )
+      );
+
+      const $triggerCell = $("<td>").append(
+        $("<span>").addClass("schedule-trigger").text(scheduleTriggerText(schedule))
+      );
+
+      const nextText = scheduleNextRunText(schedule);
+      const muted = nextText === "—" || nextText === "expired" || nextText.indexOf("ran ") === 0;
+      const $nextCell = $("<td>").append(
+        $("<span>")
+          .addClass("schedule-next" + (muted ? " schedule-next--none" : ""))
+          .text(nextText)
+      );
+
+      const $edit = $("<button>", { type: "button", class: "button button--small button--ghost" })
+        .text("Edit")
+        .prop("disabled", pending)
+        .on("click", () => openScheduleForm(schedule));
+      const $delete = $("<button>", { type: "button", class: "button button--small button--danger" })
+        .text("Delete")
+        .prop("disabled", pending)
+        .on("click", () => deleteSchedule(schedule));
+      const $actionsCell = $("<td>").append(
+        $("<div>").addClass("schedule-row-actions").append($edit, $delete)
+      );
+
+      $row.append($nameCell, $triggerCell, $nextCell, $actionsCell).appendTo($body);
+    });
+
+    const oneShotCount = schedules.filter(
+      (schedule) => schedule.trigger && String(schedule.trigger.type).toLowerCase() === "once"
+    ).length;
+    const summary = schedules.length + " schedule" + (schedules.length === 1 ? "" : "s") +
+      (oneShotCount ? " · " + oneShotCount + " one-shot" : "");
+    $("#schedules-count")
+      .text(summary)
+      .removeClass("badge--on badge--off badge--neutral")
+      .addClass("badge--neutral");
+  }
+
+  function toLocalInputValue(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (part) => String(part).padStart(2, "0");
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) +
+      "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+  }
+
+  // datetime-local inputs carry no timezone, so interpret them as local time and
+  // store the absolute instant as RFC3339.
+  function fromLocalInputValue(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toISOString();
+  }
+
+  function syncScheduleTriggerFields() {
+    const type = String($("#schedule-trigger-type").val());
+    $(".schedule-field[data-trigger]").each(function () {
+      $(this).prop("hidden", String($(this).data("trigger")) !== type);
+    });
+    // The help popover belongs to a field that may just have been hidden.
+    if (type !== "cron") hideCronTooltip();
+  }
+
+  function openScheduleForm(schedule) {
+    const editing = Boolean(schedule);
+    state.scheduleForm = { mode: editing ? "edit" : "create", id: editing ? schedule.id : null };
+
+    $("#schedule-form-title").text(editing ? "Edit schedule" : "New schedule");
+    $("#schedule-id").val(editing ? schedule.id : "").prop("disabled", editing);
+    $("#schedule-name").val(editing ? schedule.name || "" : "");
+
+    const trigger = (schedule && schedule.trigger) || {};
+    const type = String(trigger.type).toLowerCase() === "once" ? "once" : "cron";
+    $("#schedule-trigger-type").val(type);
+    $("#schedule-expr").val(trigger.expr || "");
+    $("#schedule-timezone").val(trigger.timezone || "Europe/Warsaw");
+    $("#schedule-at").val(toLocalInputValue(trigger.at));
+
+    const action = (schedule && schedule.action) || {};
+    const rules = Object.keys(RULE_INFO);
+    const requested = String(action.rule || "").toUpperCase();
+    $("#schedule-rule").val(rules.includes(requested) ? requested : rules[0]);
+    $("#schedule-action").val(action.enabled === false ? "false" : "true");
+
+    syncScheduleTriggerFields();
+    $("#schedule-form").prop("hidden", false);
+    $("#schedule-name").trigger("focus");
+  }
+
+  function closeScheduleForm() {
+    state.scheduleForm = { mode: "create", id: null };
+    $("#schedule-form").prop("hidden", true);
+    hideCronTooltip();
+  }
+
+  function saveSchedule(event) {
+    if (event) event.preventDefault();
+    if (state.pending.scheduleSave) return;
+
+    const type = String($("#schedule-trigger-type").val());
+    const schedule = {
+      id: $("#schedule-id").val().trim(),
+      name: $("#schedule-name").val().trim(),
+      trigger: type === "once"
+        ? { type: "once", at: fromLocalInputValue($("#schedule-at").val()) }
+        : {
+            type: "cron",
+            expr: $("#schedule-expr").val().trim(),
+            timezone: $("#schedule-timezone").val().trim() || "Europe/Warsaw"
+          },
+      action: {
+        type: "set_rule",
+        rule: $("#schedule-rule").val(),
+        enabled: $("#schedule-action").val() === "true"
+      }
+    };
+
+    if (!schedule.id) {
+      toast("The schedule id (file name) is required.", true);
+      $("#schedule-id").trigger("focus");
+      return;
+    }
+    if (!schedule.name) {
+      toast("The schedule name is required.", true);
+      $("#schedule-name").trigger("focus");
+      return;
+    }
+    if (type === "once" && !schedule.trigger.at) {
+      toast("Pick the date and time for the one-shot.", true);
+      $("#schedule-at").trigger("focus");
+      return;
+    }
+    // A brand-new one-shot dated in the past would be stored and never run.
+    if (type === "once" && state.scheduleForm.mode !== "edit") {
+      const at = new Date(schedule.trigger.at);
+      if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) {
+        toast("The one-shot moment must be in the future.", true);
+        $("#schedule-at").trigger("focus");
+        return;
+      }
+    }
+    if (type === "cron" && !schedule.trigger.expr) {
+      toast("The cron expression is required.", true);
+      $("#schedule-expr").trigger("focus");
+      return;
+    }
+
+    const editing = state.scheduleForm.mode === "edit";
+    state.pending.scheduleSave = true;
+    $("#schedule-save").prop("disabled", true);
+
+    const request = editing
+      ? writeJSON("PUT", "/schedules/" + encodeURIComponent(schedule.id), schedule)
+      : writeJSON("POST", "/schedules", schedule);
+
+    request
+      .done(() => {
+        toast(editing ? "Schedule updated." : "Schedule created.");
+        closeScheduleForm();
+        loadSchedules();
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot save the schedule"), true))
+      .always(() => {
+        state.pending.scheduleSave = false;
+        $("#schedule-save").prop("disabled", false);
+      });
+  }
+
+  function deleteSchedule(schedule) {
+    const label = schedule.name || schedule.id;
+    if (!window.confirm("Delete the schedule \"" + label + "\" (" + schedule.id + ".json)?")) return;
+    if (state.pending.schedule[schedule.id]) return;
+    state.pending.schedule[schedule.id] = true;
+
+    $.ajax({ url: API + "/schedules/" + encodeURIComponent(schedule.id), method: "DELETE", cache: false })
+      .done(() => {
+        toast("Schedule deleted.");
+        if (state.scheduleForm.id === schedule.id) closeScheduleForm();
+        loadSchedules();
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot delete the schedule"), true))
+      .always(() => { state.pending.schedule[schedule.id] = false; });
+  }
+
+  // Schedules live in files on the server, so a fire happens in the background:
+  // poll them (nearly free - no adapter traffic) and, when a run shows up, pull
+  // the rule states too so the Rules table stops looking stale.
+  function newlyRanSchedules(previous, next) {
+    const before = {};
+    (Array.isArray(previous) ? previous : []).forEach((schedule) => { before[schedule.id] = schedule; });
+    return (Array.isArray(next) ? next : []).filter((schedule) => {
+      const previousRun = before[schedule.id] ? before[schedule.id].lastRun : null;
+      return Boolean(schedule.lastRun) && String(schedule.lastRun) !== String(previousRun || "");
+    });
+  }
+
+  // `background` polls stay silent (no spinner flash, no error toasts).
+  function loadSchedules(background) {
+    if (!background) $("#schedules-spinner").prop("hidden", false);
+    return getJSON("/schedules")
+      .done((data) => {
+        const next = Array.isArray(data.schedules) ? data.schedules : [];
+        const fired = Array.isArray(state.schedules) ? newlyRanSchedules(state.schedules, next) : [];
+
+        state.schedules = next;
+        state.schedulesDir = data.dir || "";
+        state.schedulesLoadedAt = Date.now();
+        renderSchedules();
+
+        if (fired.length) {
+          const label = fired.length === 1
+            ? "\"" + (fired[0].name || fired[0].id) + "\" ran"
+            : fired.length + " schedules ran";
+          toast(label + " — refreshing the rules.");
+          loadRules();
+        }
+      })
+      .fail((xhr) => {
+        // A missing store must not break the rest of the dashboard.
+        if (xhr.status === 503) {
+          state.schedules = [];
+          state.schedulesDir = "";
+          renderSchedules();
+          return;
+        }
+        if (!background) toast(problemMessage(xhr, "Cannot load schedules"), true);
+      })
+      .always(() => {
+        if (!background) $("#schedules-spinner").prop("hidden", true);
+      });
+  }
+
   function initStaticControls() {
     const $tabs = $("#config-tabs").empty();
     STANDALONE_CONFIG_GROUPS.forEach((group) => {
@@ -1288,6 +1665,26 @@ function temperaturePercent(value) {
       $("<label>").append($checkbox, document.createTextNode(" " + bit.label)).appendTo($resetList);
     });
     updateResetMask();
+
+    const $ruleSelect = $("#schedule-rule").empty();
+    Object.keys(RULE_INFO).forEach((name) => {
+      $("<option>", { value: name }).text(name).appendTo($ruleSelect);
+    });
+    const $cronHelp = $("#cron-help");
+    $cronHelp
+      .on("mouseenter.scheduleHelp focus.scheduleHelp", () => showCronTooltip($cronHelp))
+      .on("mouseleave.scheduleHelp blur.scheduleHelp", hideCronTooltip)
+      .on("click.scheduleHelp", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        showCronTooltip($cronHelp);
+      });
+
+    $("#schedule-trigger-type").on("change", syncScheduleTriggerFields);
+    $("#schedule-new").on("click", () => openScheduleForm(null));
+    $("#schedule-cancel").on("click", closeScheduleForm);
+    $("#schedule-form").on("submit", saveSchedule);
+    syncScheduleTriggerFields();
 
     $("#refresh-all").on("click", () => refreshAll(true));
     $("#reset-config").on("click", resetConfig);
@@ -1565,7 +1962,7 @@ function handleReadFailure(xhr, resource) {
     if (manual) toast("Refreshing data…");
     const $button = $("#refresh-all").prop("disabled", true);
     $("#refresh-spinner").prop("hidden", false);
-    $.when(loadStatus(), loadEnergy(), loadEnergyHistory(), loadRules(), loadConfig())
+    $.when(loadStatus(), loadEnergy(), loadEnergyHistory(), loadRules(), loadConfig(), loadSchedules())
       .always(() => {
         $button.prop("disabled", false);
         $("#refresh-spinner").prop("hidden", true);
@@ -1583,6 +1980,7 @@ function handleReadFailure(xhr, resource) {
       if (document.hidden) return;
       loadConfig();
       loadEnergyHistory();
+      loadSchedules(true);
     }, POLL_SLOW_MS);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshAll(false);

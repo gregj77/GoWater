@@ -16,6 +16,15 @@ type GoWaterConfig struct {
 	HTTP      HTTPConfig
 	Metrics   ListenConfig
 	Intervals ReadIntervals
+	Scheduler SchedulerConfig
+}
+
+// SchedulerConfig points the rule scheduler at the directory holding one JSON
+// file per schedule (bind it to a persistent volume) and sets how often the
+// scheduler evaluates due triggers.
+type SchedulerConfig struct {
+	Dir  string
+	Tick time.Duration
 }
 
 type ReadIntervals struct {
@@ -99,6 +108,10 @@ func Load() (GoWaterConfig, error) {
 			Rules:  l.duration("GOWATER_RULES_READ_INTERVAL", 600*time.Second),
 			Config: l.duration("GOWATER_CONFIG_READ_INTERVAL", 600*time.Second),
 		},
+		Scheduler: SchedulerConfig{
+			Dir:  l.string("GOWATER_SCHEDULES_DIR", "schedules"),
+			Tick: l.duration("GOWATER_SCHEDULER_TICK", 30*time.Second),
+		},
 	}
 
 	if l.err != nil {
@@ -146,6 +159,12 @@ func (c GoWaterConfig) Validate() error {
 	}
 	if c.Intervals.Config <= 0 {
 		return fmt.Errorf("GOWATER_CONFIG_READ_INTERVAL must be positive")
+	}
+	if strings.TrimSpace(c.Scheduler.Dir) == "" {
+		return fmt.Errorf("GOWATER_SCHEDULES_DIR must not be blank")
+	}
+	if c.Scheduler.Tick <= 0 {
+		return fmt.Errorf("GOWATER_SCHEDULER_TICK must be positive")
 	}
 	return nil
 }

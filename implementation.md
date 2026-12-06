@@ -47,16 +47,16 @@ GoWater
 │   │   └── client.go                       # 🆕 wrapper nad SDK gRPC
 │   ├── metrics/
 │   │   └── metrics.go                      # 🆕 rejestracja i aktualizacja metryk
-│   ├── db/
-│   │   └── db.go                           # 🆕 połączenie MySQL, connection pool
-│   ├── scheduler/                          # 🆕 silnik harmonogramu
+│   ├── scheduler/                          # silnik harmonogramu
 │   │   ├── models.go                       # Schedule, Trigger, Action
-│   │   ├── store.go                        # CRUD MySQL (sqlx)
-│   │   ├── executor.go                     # wykonuje akcje -> grpc.Client
-│   │   └── scheduler.go                    # główna pętla (ticker 60s)
+│   │   ├── trigger.go                      # cron/once -> następne uruchomienie
+│   │   ├── store.go                        # jeden plik JSON per harmonogram
+│   │   ├── executor.go                     # wykonuje akcje -> TankCommander
+│   │   └── scheduler.go                    # główna pętla (ticker)
 │   └── api/
 │       ├── router.go                       # 🆕 router (chi) + CORS
 │       ├── handler.go                      # 🆕 handlery HTTP
+│       ├── schedules.go                    # CRUD harmonogramów (JSON)
 │       └── middleware.go                   # 🆕 logging / recovery
 ├── ui/                                     # 🆕 vanilla HTML/CSS/JS + jQuery (embed)
 │   ├── index.html                          # single-page dashboard
@@ -67,8 +67,6 @@ GoWater
 │   │   └── favicon.svg
 │   ├── embed.go                            # embed.FS + HTTP handler
 │   └── embed_test.go
-├── migrations/
-│   └── 001_create_schedules.sql            # 🆕 tabela schedules (MySQL)
 ├── Dockerfile                              # build wieloetapowy (Go -> Alpine)
 └── go.mod
 ```
@@ -236,44 +234,42 @@ dociera do kontrolera.
 
 | # | Metoda | Ścieżka | Body | Efekt |
 | :--- | :--- | :--- | :--- | :--- |
-| 13 | `GET` | `/api/schedules` | — | Lista wszystkich harmonogramów |
-| 14 | `POST` | `/api/schedules` | obiekt harmonogramu | Tworzy nowy harmonogram |
-| 15 | `PUT` | `/api/schedules/{id}` | obiekt harmonogramu | Edytuje istniejący |
-| 16 | `DELETE` | `/api/schedules/{id}` | — | Usuwa harmonogram |
-| 17 | `POST` | `/api/schedules/{id}/toggle` | — | Włącza/wyłącza harmonogram |
+| 13 | `GET` | `/api/v1/schedules` | — | Lista harmonogramów + `nextRun`; `dir` = katalog plików |
+| 14 | `POST` | `/api/v1/schedules` | obiekt harmonogramu | Tworzy plik `<id>.json` (201) |
+| 15 | `PUT` | `/api/v1/schedules/{id}` | obiekt harmonogramu | Nadpisuje `<id>.json` (200) |
+| 16 | `DELETE` | `/api/v1/schedules/{id}` | — | Usuwa plik (204) |
 
-**Format harmonogramu** (jednolity dla POST/PUT):
+**Format harmonogramu** — `id` to nazwa pliku w `GOWATER_SCHEDULES_DIR`:
 
 ```json
 {
+  "id": "legionella-friday",
   "name": "Legionella piątek",
   "trigger": {
     "type": "cron",
     "expr": "0 14 * * 5",
     "timezone": "Europe/Warsaw"
   },
-  "action": {
-    "type": "set_rules",
-    "payload": {"rules": ["MIN_TEMPERATURE", "BOILER_CONTROL"]}
-  },
-  "enabled": true
+  "action": { "type": "set_rule", "rule": "LEGIONELLA", "enabled": true },
+  "lastRun": "2026-06-19T12:00:00Z"
 }
 ```
+
+`lastRun` wypełnia scheduler, a `nextRun` jest dorzucane przy odczycie (nigdy nie
+trafia do pliku). `id` w treści pliku jest ignorowane — wygrywa nazwa pliku.
 
 **Typy wyzwalaczy (`trigger.type`):**
 
 | Wartość | Pola | Znaczenie |
 | :--- | :--- | :--- |
-| `cron` | `expr`, `timezone` | Cykliczny (wyrażenie cron, 5-polowe) |
+| `cron` | `expr`, `timezone` | Cykliczny (wyrażenie cron, 5 pól; domyślna strefa `Europe/Warsaw`) |
 | `once` | `at` (RFC3339) | Jednorazowy (konkretna data i godzina) |
 
-**Typy akcji (`action.type`) — mapują się na endpointy sterowania:**
+**Typy akcji (`action.type`):**
 
-| `action.type` | `payload` | Odpowiada endpointowi |
+| `action.type` | Pola | Efekt |
 | :--- | :--- | :--- |
-| `set_rules` | `{"rules": ["MIN_TEMPERATURE", ...]}` | `PUT /api/v1/watertank/rules/{name}` (per rule) |
-| `write_config` | `{"group": "minTemp", "param": "target", "value": 55}` | `PUT /api/v1/watertank/config` |
-| `reset_config` | `{"mask": 65535}` | `POST /api/v1/watertank/config/reset` |
+| `set_rule` | `rule`, `enabled` (bool) | `TankCommander.SetRuleEnabled` — włącza/wyłącza regułę (one-shot dodatkowo triggeruje) |
 
 ---
 
@@ -381,11 +377,11 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 | **RulesManager** | Tabela reguł: checkbox enable/disable dla **wszystkich** reguł (także `one-shot`, które mają tylko etykietę `one-shot`), kolumna stanu (`Running`/`Idle`/`Completed`/`Tripped`/`Disabled`) z `WATER_TANK_RULE_STATE`. Reguły ładują się przy pierwszym wejściu, po kliknięciu górnego **Refresh** oraz po zmianie reguły/configu (bez auto-pollingu); pod licznikiem `x/y enabled` widnieje znacznik czasu ostatniego odświeżenia. Ikona `i` otwiera tooltip reguły, a **ikona koła zębatego** rozwija wiersz z parametrami (edycja inline, przycisk `Save`). |
 | **ControllerSettings** | Zwijana karta **Controller settings** (`<details>`, domyślnie schowana) dla grup bez reguły automatyki: **Local display thresholds** (`DISPLAY`) i **Sensor calibration & diagnostics** (`SYSTEM`), + panel resetu. Parametry przypisane do reguł edytuje się bezpośrednio w tabeli reguł (ikona koła zębatego). |
 | **EnergyMeter** | Aktualna moc z licznika (W) + wskaźnik liniowy: pasek **zawsze startuje od lewej krawędzi**, a jego **koniec** pokazuje bilans na skali `−8000 W (lewa krawędź) … 0 W (środek, niebieski znacznik) … +11000 W (prawa krawędź)` — **import wydłuża pasek, produkcja skraca**. Część od lewej do środka jest **zielona**, nadwyżka importu przechodzi gradientem w **czerwony**, a podział zielony/czerwony zawsze wypada dokładnie na znaczniku zera. Wartość `0` jest neutralna (niebieska liczba, badge `idle`). Pod wartością wykres historii na `<canvas>`: oś X to rzeczywiste czasy próbek (`at` z `/energy/history`), oś Y w watach — **ujemne = produkcja (eksport, zielone), dodatnie = import (czerwone)**, linia zera zawsze w zakresie. Bufor trzyma ostatnie **512** punktów (`capacity` z API), nowszy odczyt z `/energy/current` jest dorysowywany od razu, a tooltip po najechaniu pokazuje czas, wartość i kierunek. |
-| **ScheduleEditor** | Formularz dodawania/edycji harmonogramu: tryb cykliczny (cron) lub jednorazowy, wybór akcji (reguły/config), lista zapisanych harmonogramów z przełącznikiem enabled/disabled. |
+| **ScheduleEditor** | Zwijana karta **Schedules** na samym dole (`<details>`, domyślnie schowana). Tabela harmonogramów: nazwa + `id` (nazwa pliku), trigger (`cron` ze strefą lub `once` z datą), najbliższe uruchomienie (`nextRun` z API; dla zużytej jednorazówki `ran …`/`expired`) oraz przyciski `Edit`/`Delete`. `New schedule` otwiera formularz (id, nazwa, typ triggera, wyrażenie cron + strefa z tooltipem przykładów, data/godzina dla `once`, reguła, akcja enable/disable reguły). Brak pola enabled — harmonogram działa, dopóki istnieje jego plik. Kartę odświeża tani poll co 60 s (odczyt katalogu, bez ruchu do adaptera), a gdy pojawi się nowy `lastRun`, UI pokazuje toast i odświeża tabelę reguł. |
 
-> Faza C dostarcza Dashboard, RulesManager, ConfigEditor i EnergyMeter w jednym
-> widoku (`ui/index.html`). ScheduleEditor dochodzi w Fazie D razem z API
-> harmonogramu.
+> Wszystkie karty — Dashboard, RulesManager, ConfigEditor, EnergyMeter i
+> ScheduleEditor — są w jednym widoku (`ui/index.html`); karta harmonogramów jest
+> zwinięta i rozmawia z `/api/v1/schedules`.
 
 - `offline` (brak połączenia z GoWater) nadpisuje badge świeżości na `offline`
   i odbarwia wszystkie karty; wiek danych jest liczony lokalnie co sekundę,
@@ -397,48 +393,50 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 ## 8. Harmonogram (scheduler)
 
 Silnik harmonogramu zadań z obsługą dwóch typów wyzwalaczy: **cyklicznego**
-(cron) i **jednorazowego** (datetime). Dane przechowywane w **MySQL**.
+(cron) i **jednorazowego** (datetime). **Bez bazy danych** — harmonogramy to
+**jeden plik JSON per zadanie** w katalogu `GOWATER_SCHEDULES_DIR`, dzięki czemu
+przetrwają restart (wolumen na hoście), są edytowalne ręcznie i wersjonowalne
+w gicie.
 
-### 8.1 Model danych (tabela `schedules`)
+### 8.1 Model danych (plik `<id>.json`)
 
-```sql
-CREATE TABLE IF NOT EXISTS schedules (
-    id           BIGINT AUTO_INCREMENT PRIMARY KEY,
-    name         VARCHAR(255) NOT NULL,             -- "Legionella piątek"
-    trigger_type ENUM('cron', 'once') NOT NULL,
-    cron_expr    VARCHAR(100),                      -- "0 14 * * 5"
-    run_at       DATETIME,                          -- dla once: "2026-06-15 11:00:00"
-    timezone     VARCHAR(50) DEFAULT 'Europe/Warsaw',
-    action_type  VARCHAR(50) NOT NULL,              -- set_rules | write_config | reset_config
-    payload      JSON NOT NULL,                     -- parametry akcji
-    enabled      TINYINT(1) DEFAULT 1,
-    last_run_at  DATETIME,
-    next_run_at  DATETIME,                          -- wyliczane przy zapisie/wykonaniu
-    created_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at   DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_enabled_next (enabled, next_run_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```json
+{
+  "id": "min-temp-autumn",
+  "name": "MIN_TEMPERATURE — sezon grzewczy",
+  "trigger": { "type": "cron", "expr": "0 0 15 10 *", "timezone": "Europe/Warsaw" },
+  "action":  { "type": "set_rule", "rule": "MIN_TEMPERATURE", "enabled": true },
+  "lastRun": null
+}
 ```
+
+- `id` = nazwa pliku (`^[a-z0-9][a-z0-9._-]{0,63}$`); wartość w treści pliku
+  nigdy nie wygrywa z nazwą pliku.
+- Brak pola `enabled`: harmonogram działa, dopóki istnieje jego plik —
+  zatrzymanie = usunięcie wpisu.
+- Zapis jest **atomowy** (plik tymczasowy + `rename`), więc wolumen nigdy nie
+  zobaczy połowy pliku.
+- `nextRun` jest wyliczane przy odczycie i **nie jest** zapisywane.
 
 ### 8.2 Przepływ
 
 ```
-┌─ MySQL: schedules ────────────────────────────────────────┐
-│ SELECT * WHERE enabled=1 AND next_run_at <= NOW()         │
+┌─ GOWATER_SCHEDULES_DIR (wolumen) ─────────────────────────┐
+│ <id>.json — jeden plik JSON per harmonogram               │
 └──────────────────────────┬────────────────────────────────┘
-                           │ co 60 s (ticker)
+                           │ os.ReadDir co tick (30 s)
                            ▼
-┌─ scheduler.Scheduler ─────────────────────────────────────┐
-│ 1. Pobiera dojrzałe wpisy                                 │
-│ 2. Dla każdego:                                           │
-│    - jeśli once → wykonaj akcję, ustaw enabled=0          │
-│    - jeśli cron → wykonaj akcję, przelicz next_run_at     │
-│ 3. Aktualizuje last_run_at, next_run_at                   │
+┌─ scheduler.Scheduler.Evaluate(from, to) ──────────────────┐
+│ dla każdego enabled:                                      │
+│   next := Trigger.Next(cursor)   (cron: robfig/cron/v3)   │
+│   jeśli next ∈ (from, to] → wykonaj akcję, cursor = next   │
+│   once → najwyżej raz (Next po terminie zwraca zero)      │
+│   lastRun zapisany atomowo, tylko gdy coś się zmieniło     │
 └──────────────────────────┬────────────────────────────────┘
                            │
                            ▼
 ┌─ scheduler.Executor ──────────────────────────────────────┐
-│ grpc.Client.SetRules / TriggerRules / ResetConfig / NotifyEnergy │
+│ TankCommander.SetRuleEnabled(rule, enabled)                │
 └───────────────────────────────────────────────────────────┘
                            │
                            ▼
@@ -447,13 +445,38 @@ CREATE TABLE IF NOT EXISTS schedules (
 
 ### 8.3 Uwagi implementacyjne
 
-- Ewaluacja wyrażeń cron: **`github.com/robfig/cron/v3`** (standardowe
-  5-polowe wyrażenia); dla trybu `once` — porównanie `time.Now()` z `run_at`.
+- Ewaluacja wyrażeń cron: **`github.com/robfig/cron/v3`** — standardowe 5 pól
+  (minuta godzina dzień miesiąc dzień-tygodnia) plus deskryptory (`@daily`);
+  tryb `once` to porównanie bezwzględnego czasu (RFC3339).
 - Strefa czasowa per harmonogram (`timezone`), domyślnie `Europe/Warsaw`.
-- Akcja `once` po wykonaniu ma ustawiane `enabled = 0` (nie usuwa się sama).
-- `next_run_at` wyliczane przy zapisie i po każdym wykonaniu (dla cron).
-- Scheduler używa tego samego `grpc.Client`, co REST API — niezależna ścieżka
-  wywołań komend do ESP32.
+  Biblioteka liczy aktywacje w tej strefie, ale zwraca wynik jako instant w
+  strefie argumentu `after`, więc porównania są odporne na DST.
+- Scheduler ewaluuje **okno** `(poprzedni tick, bieżący tick]`: zaległe
+  uruchomienia po restarcie **nie są odtwarzane**, a jedno okno odpala zadanie
+  maksymalnie raz na wystąpienie (limit 5 na tick).
+- `once` odpala się najwyżej raz: po swoim terminie `Next` zwraca czas zerowy, więc
+  kolejne ticki nic nie robią, a `lastRun` zostaje jako ślad. Jednorazówka, której
+  termin minął podczas postoju, jest pomijana (jednorazowy log `WARN`) — nigdy nie
+  odpala się spóźniona.
+- Akcja, która **się nie powiodła** (adapter padł lub odrzucił zapis), jest
+  ponawiana na kolejnych tickach (do ~10 prób), zanim wystąpienie zostanie
+  porzucone z logiem `WARN` — krótka awaria adaptera nie gubi harmonogramu.
+  Wystąpienie „wisi" tylko w pamięci procesu, więc restart czyści kolejkę.
+- Zapis **nowej** jednorazówki z terminem w przeszłości jest odrzucany (`422`,
+  `trigger.at: must be in the future`) — taka reguła nigdy by się nie odpaliła.
+  Edycja już zużytej jednorazówki (`lastRun` ustawione) jest dozwolona.
+- Logi schedulera (poziom `INFO`/`WARN`): `scheduler started` (`dir`, `tick`) przy
+  starcie, `scheduled action executed` (`id`, `rule`, `enabled`, `firedAt`) po
+  udanej akcji, `scheduled action failed; will retry`, `giving up on a scheduled
+  action that keeps failing`, `one-shot schedule missed; it will not run` oraz
+  `invalid schedule trigger` (raz na proces, bez spamu co tick). Znacznik czasu
+  linii to moment zauważenia przez tick (do jednego ticku później), a `firedAt` to
+  dokładny termin wystąpienia.
+- Wykonanie idzie przez ten sam `TankCommander`, co REST API (jedna walidacja i
+  spójność cache); wynik trafia do `watertank_scheduler_executed_total` /
+  `watertank_scheduler_errors_total`.
+- Strefy czasowe: `tzdata` jest instalowane w `Dockerfile`, więc
+  `time.LoadLocation("Europe/Warsaw")` działa również w Alpine.
 
 ---
 
@@ -461,17 +484,16 @@ CREATE TABLE IF NOT EXISTS schedules (
 
 | Etap | Co | Zależności |
 | :--- | :--- | :--- |
-| **0** | `internal/db/db.go` + `migrations/001_create_schedules.sql` – MySQL, tabela | — |
-| **1** | `internal/grpc/client.go` – wrapper nad SDK gRPC | — |
-| **2** | `internal/models/watertank.go` – modele (status, rules, config) | — |
-| **3** | `internal/service/tank_service.go` – cache + logika; refaktor `devices_status_reader.go` | 1, 2 |
-| **4** | `internal/metrics/metrics.go` – metryki | 2, 3 |
-| **5** | `internal/api/` – REST API (watertank + energy) | 1, 2, 3 |
-| **6** | `internal/scheduler/` – modele, store, executor, scheduler | 0, 1 |
-| **7** | `internal/api/` – handlery `/api/schedules` (CRUD + toggle) | 6 |
-| **8** | `cmd/server/main.go` – integracja całości | 0–7 |
-| **9** | `ui/` – frontend vanilla (HTML/CSS/JS + jQuery, polling, embed.FS) | 5, 7 |
-| **10** | `Dockerfile` – build wieloetapowy z frontendem + embed | 8, 9 |
+| **0** | `internal/grpc/client.go` – wrapper nad SDK gRPC | — |
+| **1** | `internal/models/watertank.go` – modele (status, rules, config) | — |
+| **2** | `internal/service/tank_service.go` – cache + logika; refaktor `devices_status_reader.go` | 0, 1 |
+| **3** | `internal/metrics/metrics.go` – metryki | 1, 2 |
+| **4** | `internal/api/` – REST API (watertank + energy) | 0, 1, 2 |
+| **5** | `internal/scheduler/` – modele, trigger, store (JSON), executor, scheduler | 0 |
+| **6** | `internal/api/schedules.go` – handlery `/api/v1/schedules` (CRUD + toggle) | 5 |
+| **7** | `cmd/server/main.go` – integracja całości | 0–6 |
+| **8** | `ui/` – frontend vanilla (HTML/CSS/JS + jQuery, embed.FS) | 4, 6 |
+| **9** | `Dockerfile` – build wieloetapowy z embedowanym UI | 7, 8 |
 
 ---
 
@@ -483,9 +505,11 @@ CREATE TABLE IF NOT EXISTS schedules (
   została zapisana i odbita, a nie że kontroler przyjął wartość.
 - **Postęp grzania i liczba żądań pompy** (`heatingProgress`,
   `heatPump.requestCount`) są dostępne w `WATER_TANK_STATUS`.
-- **Harmonogram w MySQL.** Połączenie konfigurowane DSN-em (szczegóły połączenia
-  do ustalenia). Scheduler odpytuje bazę co 60 s (ticker) i wykonuje dojrzałe
-  wpisy; tryb `once` po wykonaniu ustawia `enabled = 0`.
+- **Harmonogram na plikach.** Jeden plik JSON per zadanie w katalogu z
+  `GOWATER_SCHEDULES_DIR` (zapisy atomowe; `nextRun` liczone przy odczycie i nie
+  zapisywane). Scheduler ewaluuje okno `(poprzedni tick, bieżący tick]` co
+  `GOWATER_SCHEDULER_TICK`, więc po restarcie zaległe uruchomienia nie są
+  odtwarzane, a tryb `once` po wykonaniu ustawia `enabled = false`.
 - **Reguły** czytane jedną ramką na żądanie (`WATER_TANK_RULE_STATE`: running +
   enabled masks oraz stan cyklu życia, rejestry 6-23); brak stałej subskrypcji –
   UI pobiera stan przyciskiem Refresh.

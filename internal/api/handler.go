@@ -44,6 +44,7 @@ type TankWriter interface {
 type Handler struct {
 	tank      TankReader
 	writer    TankWriter
+	schedules ScheduleStore
 	intervals config.ReadIntervals
 	now       func() time.Time
 }

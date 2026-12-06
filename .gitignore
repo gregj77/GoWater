@@ -47,6 +47,9 @@ desktop.ini
 *.log
 tmp/
 
+# Schedules (default GOWATER_SCHEDULES_DIR for local runs)
+/schedules/
+
 # Frontend (added in phase C)
 ui/node_modules/
 ui/dist/

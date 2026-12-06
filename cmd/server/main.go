@@ -7,6 +7,7 @@ import (
 	"github.com/gregj77/GoWater/internal/config"
 	grpcclient "github.com/gregj77/GoWater/internal/grpc"
 	"github.com/gregj77/GoWater/internal/metrics"
+	"github.com/gregj77/GoWater/internal/scheduler"
 	"github.com/gregj77/GoWater/internal/service"
 	"github.com/gregj77/GoWater/internal/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -78,8 +79,12 @@ func main() {
 	controller := service.NewWaterTankController(client, rdr.PowerBalance, cfg.Intervals.Energy)
 	controller.Init(ctx)
 
+	scheduleStore := scheduler.NewStore(cfg.Scheduler.Dir)
+	scheduleRunner := scheduler.New(scheduleStore, scheduler.NewExecutor(commander), cfg.Scheduler.Tick)
+	go scheduleRunner.Run(ctx)
+
 	metrics.Register()
-	router := api.NewRouter(tankService, commander, cfg.Intervals, startedAt)
+	router := api.NewRouter(tankService, commander, cfg.Intervals, startedAt, api.WithSchedules(scheduleStore))
 
 	go func() {
 		slog.Info("metrics server listening", "address", cfg.Metrics.Address())

@@ -11,8 +11,19 @@ import (
 	"github.com/gregj77/GoWater/ui"
 )
 
-func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadIntervals, startedAt time.Time) http.Handler {
+// Option customises the handler built by NewRouter.
+type Option func(*Handler)
+
+// WithSchedules enables the schedule CRUD endpoints backed by a store.
+func WithSchedules(store ScheduleStore) Option {
+	return func(handler *Handler) { handler.schedules = store }
+}
+
+func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadIntervals, startedAt time.Time, opts ...Option) http.Handler {
 	handler := NewHandler(tank, writer, intervals)
+	for _, opt := range opts {
+		opt(handler)
+	}
 
 	router := chi.NewRouter()
 	router.Use(chimiddleware.RequestID)
@@ -56,6 +67,11 @@ func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadInterval
 		r.Put("/watertank/config", handler.WriteConfig)
 		r.Post("/watertank/config/reset", handler.ResetConfig)
 		r.Post("/energy/balance", handler.NotifyEnergy)
+
+		r.Get("/schedules", handler.Schedules)
+		r.Post("/schedules", handler.CreateSchedule)
+		r.Put("/schedules/{id}", handler.UpdateSchedule)
+		r.Delete("/schedules/{id}", handler.DeleteSchedule)
 	})
 
 	return router

@@ -8,6 +8,7 @@ require (
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go v1.0.181
 	github.com/prometheus/client_golang v1.23.2
+	github.com/robfig/cron/v3 v3.0.1
 	google.golang.org/grpc v1.80.0
 )
 

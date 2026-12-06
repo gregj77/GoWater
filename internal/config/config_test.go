@@ -17,6 +17,7 @@ func clearEnv(t *testing.T) {
 		"GOWATER_METRICS_HOST", "GOWATER_METRICS_PORT",
 		"GOWATER_STATUS_READ_INTERVAL", "GOWATER_ENERGY_READ_INTERVAL",
 		"GOWATER_RULES_READ_INTERVAL", "GOWATER_CONFIG_READ_INTERVAL",
+		"GOWATER_SCHEDULES_DIR", "GOWATER_SCHEDULER_TICK",
 	}
 	for _, key := range keys {
 		t.Setenv(key, "")
@@ -61,6 +62,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Intervals.Config != 600*time.Second {
 		t.Errorf("config read interval = %v, want 600s", cfg.Intervals.Config)
 	}
+	if cfg.Scheduler.Dir != "schedules" {
+		t.Errorf("schedules dir = %q, want schedules", cfg.Scheduler.Dir)
+	}
+	if cfg.Scheduler.Tick != 30*time.Second {
+		t.Errorf("scheduler tick = %v, want 30s", cfg.Scheduler.Tick)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -81,6 +88,8 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("GOWATER_ENERGY_READ_INTERVAL", "9s")
 	t.Setenv("GOWATER_RULES_READ_INTERVAL", "11s")
 	t.Setenv("GOWATER_CONFIG_READ_INTERVAL", "13s")
+	t.Setenv("GOWATER_SCHEDULES_DIR", "/data/schedules")
+	t.Setenv("GOWATER_SCHEDULER_TICK", "15s")
 
 	cfg, err := Load()
 	if err != nil {
@@ -116,6 +125,12 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.Intervals.Config != 13*time.Second {
 		t.Errorf("config read interval = %v, want 13s", cfg.Intervals.Config)
+	}
+	if cfg.Scheduler.Dir != "/data/schedules" {
+		t.Errorf("schedules dir = %q, want /data/schedules", cfg.Scheduler.Dir)
+	}
+	if cfg.Scheduler.Tick != 15*time.Second {
+		t.Errorf("scheduler tick = %v, want 15s", cfg.Scheduler.Tick)
 	}
 }
 

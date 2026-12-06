@@ -43,6 +43,8 @@ All settings are read from environment variables:
 | `GOWATER_ENERGY_READ_INTERVAL` | `45s` | Energy stream interval |
 | `GOWATER_RULES_READ_INTERVAL` | `600s` | Rules freshness window (rules are read on demand, not streamed) |
 | `GOWATER_CONFIG_READ_INTERVAL` | `600s` | Config stream interval |
+| `GOWATER_SCHEDULES_DIR` | `schedules` | Directory holding one JSON file per schedule (bind it to a persistent volume) |
+| `GOWATER_SCHEDULER_TICK` | `30s` | How often the scheduler evaluates due schedule triggers |
 
 Write retries, read retries and HTTP timeouts are configurable through the
 `GOWATER_GRPC_*RETRY_*` and `GOWATER_HTTP_*` variables; see
@@ -64,6 +66,10 @@ adapter and return `204 No Content` on success.
 | `PUT` | `/api/v1/watertank/config` | `{"group":"minTemp","param":"target","value":55}` |
 | `POST` | `/api/v1/watertank/config/reset` | `{"mask":65535}` |
 | `POST` | `/api/v1/energy/balance` | `{"watts":-700}` |
+| `GET` | `/api/v1/schedules` | Stored schedules with their next run |
+| `POST` | `/api/v1/schedules` | Create a schedule (one JSON file) |
+| `PUT` | `/api/v1/schedules/{id}` | Update a schedule |
+| `DELETE` | `/api/v1/schedules/{id}` | Delete a schedule |
 
 Errors use RFC 9457 `application/problem+json` with `title`, `detail`, `status`
 and optional field-level `errors`.
@@ -85,7 +91,55 @@ Refresh, and again after any rule or rule-config change. Each entry carries the
 running/enabled policy bits plus the rule's lifecycle state (`RUNNING`, `IDLE`,
 `COMPLETED`, `TRIPPED`, `DISABLED`).
 
-The full design, endpoint semantics, scheduler plan and metric list are in
+### Schedules
+
+Schedules turn rules on and off on a timetable. There is no database: each
+schedule is a single JSON file in `GOWATER_SCHEDULES_DIR` (one file per entry),
+so the set survives restarts when that directory is a mounted volume, and you can
+inspect, version or hand-edit it.
+
+```json
+{
+  "id": "min-temp-autumn",
+  "name": "MIN_TEMPERATURE — heating season",
+  "trigger": { "type": "cron", "expr": "0 0 15 10 *", "timezone": "Europe/Warsaw" },
+  "action": { "type": "set_rule", "rule": "MIN_TEMPERATURE", "enabled": true },
+  "lastRun": "2026-10-15T00:00:00Z"
+}
+```
+
+- `trigger.type: "cron"` uses the standard 5 fields (minute hour day month
+  weekday), evaluated in `timezone` (default `Europe/Warsaw`).
+- `trigger.type: "once"` fires a single time at `at` (RFC3339).
+- `action.type: "set_rule"` enables or disables one rule; for the one-shot rules
+  (`HOT_WATER_BOOST`, `LEGIONELLA`) enabling also triggers a run.
+
+The scheduler evaluates every `GOWATER_SCHEDULER_TICK` and only looks at the
+window since the previous tick, so occurrences missed while the service was down
+are **not** replayed: a `once` whose moment passed while GoWater was offline is
+skipped (logged once as a warning), and one that already ran never repeats. There
+is no per-schedule enabled flag — a schedule runs for as long as its file exists,
+so deleting the file (or the row) is what stops it. Files are written atomically
+(temp file + rename), so a mounted volume never observes a partial file. The
+dashboard card **Schedules** (collapsed by default) lists them with the next run
+and offers add/edit/delete.
+
+An action that *fails* (adapter down, write rejected) is retried on the following
+ticks — about ten attempts — before its occurrence is dropped with a warning, so a
+brief outage never swallows a schedule. Creating a `once` whose moment is already
+in the past is rejected with `422`, because such a schedule would never run.
+
+The card re-reads the schedules once a minute (a directory read, no adapter
+traffic) and, when a run shows up, shows a toast and refreshes the Rules table —
+so a fire in the background does not go unnoticed.
+
+Every fire is logged: `scheduler started` with the directory and tick at startup,
+`scheduled action executed` (schedule id, rule, whether it enabled or disabled it,
+and the exact occurrence in `firedAt`) on success, and warnings when an action
+fails (`will retry`), when all retries are exhausted, when a one-shot was missed
+while GoWater was offline, or when a hand-edited file carries a broken trigger.
+
+The full design, endpoint semantics, scheduler internals and metric list are in
 [`implementation.md`](implementation.md).
 
 ## Development
@@ -110,4 +164,5 @@ docker run --rm -p 8088:8088 -p 9091:9091 gowater
 
 The image is built in one Go stage and one minimal Alpine stage; the UI is
 already inside the binary. The container healthcheck calls `GET /health` on
-port `8088`.
+port `8088`. Mount a volume on the schedules directory to keep schedules across
+container recreations, e.g. `-v gowater-schedules:/home/appuser/schedules`.

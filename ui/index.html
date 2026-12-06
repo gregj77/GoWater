@@ -211,6 +211,98 @@
           </details>
         </div>
       </details>
+      <details class="card card--schedules card--collapsible">
+        <summary class="card-heading">
+          <div>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Schedules</h2>
+            <p class="muted">Rule automation stored as one JSON file per schedule. Missed runs are skipped, never replayed.</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="schedules-count" class="badge badge--neutral">—</span>
+            <span class="loading-line">
+              <span id="schedules-spinner" class="spinner" hidden aria-hidden="true"></span>
+              <span id="schedules-dir" class="muted">—</span>
+            </span>
+          </div>
+        </summary>
+
+        <div class="collapsible-body">
+          <div class="schedule-toolbar">
+            <button id="schedule-new" type="button" class="button button--small">New schedule</button>
+            <span id="schedules-meta" class="muted">—</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Schedule</th>
+                  <th scope="col">Trigger</th>
+                  <th scope="col">Next run</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="schedules-body"></tbody>
+            </table>
+          </div>
+          <p id="schedules-empty" class="empty-state">No schedules defined yet. Create one here, or drop a JSON file into the schedules directory.</p>
+
+          <form id="schedule-form" class="schedule-form" hidden novalidate>
+            <h3 id="schedule-form-title">New schedule</h3>
+            <div class="schedule-form-grid">
+              <label class="schedule-field">
+                <span class="schedule-label">Id <em class="muted">(JSON file name)</em></span>
+                <input id="schedule-id" type="text" pattern="[a-z0-9][a-z0-9._-]*" maxlength="64" autocomplete="off" placeholder="min-temp-autumn">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Name</span>
+                <input id="schedule-name" type="text" autocomplete="off" placeholder="MIN_TEMPERATURE — heating season">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Trigger</span>
+                <select id="schedule-trigger-type">
+                  <option value="cron">Recurring (cron)</option>
+                  <option value="once">One-shot (date &amp; time)</option>
+                </select>
+              </label>
+              <div class="schedule-field" data-trigger="cron">
+                <div class="schedule-field-head">
+                  <label class="schedule-label" for="schedule-expr">Cron expression</label>
+                  <button type="button" class="rule-info" id="cron-help" aria-label="Cron expression help"
+                          aria-expanded="false" aria-describedby="schedule-tooltip">i</button>
+                </div>
+                <input id="schedule-expr" type="text" autocomplete="off" placeholder="0 18 * * *">
+              </div>
+              <label class="schedule-field" data-trigger="cron">
+                <span class="schedule-label">Timezone</span>
+                <input id="schedule-timezone" type="text" autocomplete="off" placeholder="Europe/Warsaw">
+              </label>
+              <label class="schedule-field" data-trigger="once">
+                <span class="schedule-label">Date &amp; time</span>
+                <input id="schedule-at" type="datetime-local" step="60">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Rule</span>
+                <select id="schedule-rule"></select>
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Rule action when it fires</span>
+                <select id="schedule-action">
+                  <option value="true">Enable the rule</option>
+                  <option value="false">Disable the rule</option>
+                </select>
+              </label>
+            </div>
+            <p class="muted schedule-form-hint">Cron triggers are evaluated in their timezone (default <code>Europe/Warsaw</code>); open the ⓘ next to “Cron expression” for examples.</p>
+            <div class="schedule-form-actions">
+              <button id="schedule-save" type="submit" class="button">Save schedule</button>
+              <button id="schedule-cancel" type="button" class="button button--ghost">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </details>
+
+
 </main>
 
     <footer class="footer">
@@ -221,6 +313,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="rule-tooltip" class="rule-tooltip" role="tooltip" hidden></div>
+  <div id="schedule-tooltip" class="rule-tooltip rule-tooltip--help" role="tooltip" hidden></div>
   <noscript><p class="noscript">GoWater needs JavaScript enabled.</p></noscript>
 
   <script src="/assets/jquery-3.7.1.min.js"></script>
