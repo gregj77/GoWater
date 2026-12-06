@@ -6,7 +6,7 @@ require (
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2
 	github.com/go-playground/validator/v10 v10.30.6
-	github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go v1.0.174
+	github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go v1.0.181
 	github.com/prometheus/client_golang v1.23.2
 	google.golang.org/grpc v1.80.0
 )

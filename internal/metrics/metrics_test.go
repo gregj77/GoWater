@@ -9,10 +9,11 @@ import (
 
 func TestObserveStatus(t *testing.T) {
 	ObserveStatus(models.WaterTankStatus{
-		Top:      models.SensorStatus{Temperature: 21.3},
-		Bottom:   models.SensorStatus{Temperature: 20.1},
-		Boiler:   models.BoilerOutput{OutputTemperature: 90},
-		HeatPump: models.HeatPumpStatus{RelayOn: true},
+		Top:             models.SensorStatus{Temperature: 21.3},
+		Bottom:          models.SensorStatus{Temperature: 20.1},
+		HeatPump:        models.HeatPumpStatus{RelayOn: true, RequestCount: 3},
+		Boiler:          models.BoilerStatus{Setpoint: 65, GivenToBoiler: 55},
+		HeatingProgress: 42,
 	})
 
 	if got := testutil.ToFloat64(topTemperature); got != 21.3 {
@@ -23,6 +24,18 @@ func TestObserveStatus(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(heatPumpRelayOn); got != 1 {
 		t.Errorf("heat pump relay = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(heatPumpRequestCount); got != 3 {
+		t.Errorf("heat pump request count = %v, want 3", got)
+	}
+	if got := testutil.ToFloat64(boilerSetpoint); got != 65 {
+		t.Errorf("boiler setpoint = %v, want 65", got)
+	}
+	if got := testutil.ToFloat64(boilerGivenTemperature); got != 55 {
+		t.Errorf("boiler given temperature = %v, want 55", got)
+	}
+	if got := testutil.ToFloat64(heatingProgress); got != 42 {
+		t.Errorf("heating progress = %v, want 42", got)
 	}
 }
 

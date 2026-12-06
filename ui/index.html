@@ -23,7 +23,10 @@
       <div class="topbar-actions">
         <span id="connection-state" class="status-pill status-pill--waiting" role="status">Connecting…</span>
         <span id="last-update" class="muted" aria-live="polite">No data yet</span>
-        <button id="refresh-all" type="button" class="button button--ghost">Refresh</button>
+        <button id="refresh-all" type="button" class="button button--ghost">
+          <span id="refresh-spinner" class="spinner" hidden aria-hidden="true"></span>
+          <span>Refresh</span>
+        </button>
       </div>
     </header>
 
@@ -90,6 +93,11 @@
 
             <div class="status-mini-grid">
               <article class="mini-stat">
+                <span class="mini-label">Boiler setpoint</span>
+                <strong id="status-boiler-setpoint">—</strong>
+                <span id="status-boiler-setpoint-hint" class="muted">—</span>
+              </article>
+              <article class="mini-stat">
                 <span class="mini-label">Boiler output</span>
                 <strong id="status-boiler-output">—</strong>
                 <span id="status-boiler-hint" class="muted">—</span>
@@ -98,6 +106,11 @@
                 <span class="mini-label">Heat pump relay</span>
                 <strong id="status-heatpump">—</strong>
                 <span id="status-heatpump-hint" class="muted">—</span>
+              </article>
+              <article class="mini-stat">
+                <span class="mini-label">Heating progress</span>
+                <strong id="status-heating-progress">—</strong>
+                <span id="status-heating-progress-hint" class="muted">—</span>
               </article>
             </div>
             <p id="status-meta" class="card-meta">Waiting for the first adapter update.</p>
@@ -108,7 +121,7 @@
         <div class="card-heading">
           <div>
             <h2>Energy balance</h2>
-            <p class="muted">Current meter reading</p>
+            <p class="muted">Current meter reading and history</p>
           </div>
           <span id="energy-direction" class="badge badge--neutral">idle</span>
         </div>
@@ -116,90 +129,88 @@
           <strong id="energy-watts" class="energy-value">—</strong>
           <span class="energy-unit">W</span>
         </div>
-        <div class="energy-gauge"><span id="energy-bar" class="energy-gauge-fill"></span></div>
+        <div id="energy-gauge" class="energy-gauge" role="img"><span id="energy-bar" class="energy-gauge-fill"></span></div>
+
+        <div class="energy-history">
+          <div class="energy-history-heading">
+            <span class="mini-label">History</span>
+            <span id="energy-history-range" class="muted">—</span>
+          </div>
+          <div class="energy-chart-wrap">
+            <canvas id="energy-chart" class="energy-chart" role="img"
+                    aria-label="Energy balance history. Negative values are production (export to the grid), positive values are import from the grid."></canvas>
+            <div id="energy-chart-tooltip" class="energy-chart-tooltip" role="status" hidden></div>
+          </div>
+          <div class="energy-history-legend">
+            <span class="energy-history-legend-item energy-history-legend-item--export">export</span>
+            <span class="energy-history-legend-item energy-history-legend-item--import">import</span>
+            <span id="energy-history-count" class="muted">0 / 512 points</span>
+          </div>
+          <p id="energy-history-empty" class="empty-state">Waiting for the meter history…</p>
+        </div>
         <p id="energy-meta" class="card-meta">Waiting for the meter.</p>
       </section>
 
-      <section class="card card--boiler">
-        <div class="card-heading">
-          <div>
-            <h2>Manual boiler request</h2>
-            <p class="muted">Sends a target; output temperature is live and ramps</p>
-          </div>
-          <span id="boiler-current" class="badge badge--neutral">—</span>
-        </div>
-        <div id="boiler-buttons" class="setpoint-grid" role="group" aria-label="Boiler setpoint"></div>
-        <p id="boiler-meta" class="card-meta">Buttons send manual requests; output is reported by the controller.</p>
-      </section>
-
-      <section class="card card--heatpump">
-        <div class="card-heading">
-          <div>
-            <h2>Heat pump</h2>
-            <p class="muted">Relay output on the controller</p>
-          </div>
-          <span id="heatpump-badge" class="badge badge--neutral">—</span>
-        </div>
-        <label class="toggle-row" for="heatpump-toggle">
-          <span>
-            <strong>Relay</strong>
-            <span id="heatpump-label" class="muted">Waiting for state</span>
-          </span>
-          <span class="switch">
-            <input id="heatpump-toggle" type="checkbox" role="switch" disabled>
-            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-          </span>
-        </label>
-        <p id="heatpump-meta" class="card-meta">The switch follows the last adapter read.</p>
-      </section>
+      
 <section class="card card--rules">
         <div class="card-heading">
           <div>
             <h2>Rules</h2>
             <p class="muted">Enable or disable controller rules</p>
           </div>
-          <span id="rules-count" class="badge badge--neutral">—</span>
+          <div class="card-heading-actions">
+            <span id="rules-count" class="badge badge--neutral">—</span>
+            <span class="loading-line">
+              <span id="rules-spinner" class="spinner" hidden aria-hidden="true"></span>
+              <span id="rules-refreshed" class="muted">not refreshed yet</span>
+            </span>
+          </div>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th scope="col">Rule</th>
-                <th scope="col">Active</th>
-                <th scope="col">Enabled</th>
+                <th scope="col">State</th>
+                <th scope="col">Enabled / action</th>
               </tr>
             </thead>
             <tbody id="rules-body"></tbody>
           </table>
         </div>
         <p id="rules-empty" class="empty-state">Waiting for rules from the adapter.</p>
-        <p id="rules-meta" class="card-meta">—</p>
       </section>
 
-      <section class="card card--config">
-        <div class="card-heading">
+      <details class="card card--config card--collapsible">
+        <summary class="card-heading">
           <div>
-            <h2>Configuration by rule</h2>
-            <p class="muted">Writable parameters grouped by the rule that uses them</p>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Controller settings</h2>
+            <p class="muted">Local display thresholds and sensor calibration (advanced). Rule parameters live in the Rules table.</p>
           </div>
-          <span id="config-freshness" class="freshness freshness--unknown">unknown</span>
-        </div>
-        <div id="config-tabs" class="tabs" role="tablist" aria-label="Configuration groups"></div>
-        <p id="config-rule-context" class="rule-context"></p>
-        <div id="config-fields" class="config-fields"></div>
-        <p id="config-empty" class="empty-state">Waiting for configuration from the adapter.</p>
-        <p id="config-meta" class="card-meta">—</p>
+          <div class="card-heading-actions">
+            <span id="config-freshness" class="freshness freshness--unknown">unknown</span>
+            <span id="config-spinner" class="spinner" hidden aria-hidden="true"></span>
+          </div>
+        </summary>
 
-        <details class="reset-panel">
-          <summary>Reset configuration</summary>
-          <p class="muted">Restores adapter defaults for the selected groups. This action cannot be undone.</p>
-          <div id="reset-mask-list" class="reset-mask-list"></div>
-          <div class="reset-actions">
-            <button id="reset-config" type="button" class="button button--danger">Reset selected</button>
-            <span id="reset-mask-preview" class="muted">mask 0x0000</span>
-          </div>
-        </details>
-      </section>
+        <div class="collapsible-body">
+          <div id="config-tabs" class="tabs" role="tablist" aria-label="Controller settings groups"></div>
+          <p id="config-rule-context" class="rule-context"></p>
+          <div id="config-fields" class="config-fields"></div>
+          <p id="config-empty" class="empty-state">Waiting for configuration from the adapter.</p>
+          <p id="config-meta" class="card-meta">—</p>
+
+          <details class="reset-panel">
+            <summary>Reset configuration</summary>
+            <p class="muted">Restores adapter defaults for the selected groups. This action cannot be undone.</p>
+            <div id="reset-mask-list" class="reset-mask-list"></div>
+            <div class="reset-actions">
+              <button id="reset-config" type="button" class="button button--danger">Reset selected</button>
+              <span id="reset-mask-preview" class="muted">mask 0x0000</span>
+            </div>
+          </details>
+        </div>
+      </details>
 </main>
 
     <footer class="footer">

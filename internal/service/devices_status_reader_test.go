@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/gregj77/GoWater/internal/config"
-	"github.com/gregj77/GoWater/internal/models"
 	rs485 "github.com/gregj77/gRPCModbusAdapter/grpc2modbus-sdk-go"
 )
 
@@ -24,8 +23,8 @@ func TestHandleTankStatus(t *testing.T) {
 	reader := NewStatusReader(nil)
 
 	reader.handleTankStatus(&rs485.Response{
-		FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS,
-		Value:        `{"top":{"temperature":21.3,"status":"LOW"},"bottom":{"temperature":21.3,"status":"LOW"},"boiler":{"outputTemperature":90},"heatPump":{"relayOn":true}}`,
+		FunctionName: rs485.DeviceFunction_WATER_TANK_STATUS,
+		Value:        `{"top":{"temperature":21.3,"status":"LOW"},"bottom":{"temperature":21.3,"status":"LOW"},"heatPump":{"relayOn":true,"requestCount":2},"boiler":{"setpoint":90,"givenToBoiler":55},"heatingProgress":42}`,
 	})
 
 	select {
@@ -33,8 +32,14 @@ func TestHandleTankStatus(t *testing.T) {
 		if status.Top.Temperature != 21.3 || status.Top.Status != "LOW" {
 			t.Errorf("top = %+v", status.Top)
 		}
-		if !status.HeatPump.RelayOn {
-			t.Error("heat pump relay is off")
+		if !status.HeatPump.RelayOn || status.HeatPump.RequestCount != 2 {
+			t.Errorf("heat pump = %+v", status.HeatPump)
+		}
+		if status.Boiler.Setpoint != 90 || status.Boiler.GivenToBoiler != 55 {
+			t.Errorf("boiler = %+v", status.Boiler)
+		}
+		if status.HeatingProgress != 42 {
+			t.Errorf("heating progress = %d, want 42", status.HeatingProgress)
 		}
 	default:
 		t.Fatal("status was not published")
@@ -63,65 +68,13 @@ func TestHandleMalformedTankStatus(t *testing.T) {
 	reader := NewStatusReader(nil)
 
 	reader.handleTankStatus(&rs485.Response{
-		FunctionName: rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS,
+		FunctionName: rs485.DeviceFunction_WATER_TANK_STATUS,
 		Value:        "not-json",
 	})
 
 	select {
 	case status := <-reader.Status:
 		t.Errorf("unexpected status published: %+v", status)
-	default:
-		// expected: malformed input is logged and dropped
-	}
-}
-
-func TestHandleRules(t *testing.T) {
-	reader := NewStatusReader(nil)
-
-	reader.handleRules(&rs485.Response{
-		FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES,
-		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":true,"isEnabled":null}]`,
-	})
-	select {
-	case rules := <-reader.Rules:
-		t.Fatalf("rules published before both sources arrived: %+v", rules)
-	default:
-	}
-
-	reader.handleRules(&rs485.Response{
-		FunctionName: rs485.DeviceFunction_WATER_TANK_ENABLED_RULES,
-		Value:        `[{"id":1,"name":"MIN_TEMPERATURE","isActive":null,"isEnabled":true},{"id":2,"name":"HIGH_PRODUCTION","isActive":null,"isEnabled":true}]`,
-	})
-
-	var rules []models.RuleStatus
-	select {
-	case rules = <-reader.Rules:
-	default:
-		t.Fatal("rules was not published after both sources arrived")
-	}
-
-	if len(rules) != 2 {
-		t.Fatalf("len(rules) = %d, want 2", len(rules))
-	}
-	if rule := findRule(rules, 1); rule == nil || !rule.IsActive || !rule.IsEnabled {
-		t.Errorf("rule 1 = %+v", rule)
-	}
-	if rule := findRule(rules, 2); rule == nil || rule.IsActive || !rule.IsEnabled {
-		t.Errorf("rule 2 = %+v", rule)
-	}
-}
-
-func TestHandleMalformedRules(t *testing.T) {
-	reader := NewStatusReader(nil)
-
-	reader.handleRules(&rs485.Response{
-		FunctionName: rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES,
-		Value:        "not-json",
-	})
-
-	select {
-	case rules := <-reader.Rules:
-		t.Errorf("unexpected rules published: %+v", rules)
 	default:
 		// expected: malformed input is logged and dropped
 	}
@@ -145,11 +98,71 @@ func TestHandleConfigGroup(t *testing.T) {
 	}
 }
 
-func findRule(rules []models.RuleStatus, id int) *models.RuleStatus {
-	for i := range rules {
-		if rules[i].ID == id {
-			return &rules[i]
+func TestHandleHotWaterBoostConfig(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleConfigGroup(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_HOT_WATER_BOOST_CFG,
+		Value:        `{"target":65}`,
+	})
+
+	select {
+	case config := <-reader.Config:
+		if config.HotWaterBoost.Target != 65 {
+			t.Errorf("hotWaterBoost = %+v", config.HotWaterBoost)
+		}
+	default:
+		t.Fatal("config was not published")
+	}
+}
+
+func TestHandleSystemConfig(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleConfigGroup(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_WATER_TANK_SYSTEM_CFG,
+		Value:        `{"topSensorOffset":5,"bottomSensorOffset":-3,"logLevel":4}`,
+	})
+
+	select {
+	case config := <-reader.Config:
+		if config.System.TopSensorOffset != 5 || config.System.BottomSensorOffset != -3 || config.System.LogLevel != 4 {
+			t.Errorf("system = %+v", config.System)
+		}
+	default:
+		t.Fatal("config was not published")
+	}
+}
+
+func TestNewStatusQueryUsesCurrentApi(t *testing.T) {
+	reader := NewStatusReader(nil)
+	query := reader.newStatusQuery()
+
+	if len(query.Request) != 2 {
+		t.Fatalf("device requests = %d, want 2", len(query.Request))
+	}
+
+	want := []rs485.DeviceFunction{
+		rs485.DeviceFunction_WATER_TANK_STATUS,
+		rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG,
+		rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG,
+		rs485.DeviceFunction_WATER_TANK_HOT_WATER_BOOST_CFG,
+		rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG,
+		rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG,
+		rs485.DeviceFunction_WATER_TANK_BOILER_CFG,
+		rs485.DeviceFunction_WATER_TANK_SYSTEM_CFG,
+	}
+
+	reads := query.Request[0].ReadRequests
+	if len(reads) != len(want) {
+		t.Fatalf("water tank reads = %d, want %d", len(reads), len(want))
+	}
+	for i, function := range want {
+		if reads[i].FunctionName != function {
+			t.Errorf("read %d = %v, want %v", i, reads[i].FunctionName, function)
 		}
 	}
-	return nil
+	if function := query.Request[1].ReadRequests[0].FunctionName; function != rs485.DeviceFunction_CURRENT_POWER {
+		t.Errorf("energy read = %v, want CURRENT_POWER", function)
+	}
 }

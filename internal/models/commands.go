@@ -2,58 +2,25 @@ package models
 
 import "strings"
 
-// BoilerSetpoint is one of the boiler output temperatures accepted by the
-// adapter. SWITCH_OFF is represented by the 90 C sentinel.
-type BoilerSetpoint struct {
-	Name              string
-	OutputTemperature float64
-}
-
-var boilerSetpoints = []BoilerSetpoint{
-	{Name: "REQUEST_25_CELSIUS", OutputTemperature: 25},
-	{Name: "REQUEST_35_CELSIUS", OutputTemperature: 35},
-	{Name: "REQUEST_45_CELSIUS", OutputTemperature: 45},
-	{Name: "REQUEST_55_CELSIUS", OutputTemperature: 55},
-	{Name: "REQUEST_65_CELSIUS", OutputTemperature: 65},
-	{Name: "REQUEST_75_CELSIUS", OutputTemperature: 75},
-	{Name: "SWITCH_OFF", OutputTemperature: 90},
-}
-
-// LookupBoilerSetpoint resolves a setpoint name case-insensitively and returns
-// the canonical adapter name.
-func LookupBoilerSetpoint(name string) (BoilerSetpoint, bool) {
-	name = strings.ToUpper(strings.TrimSpace(name))
-	for _, setpoint := range boilerSetpoints {
-		if setpoint.Name == name {
-			return setpoint, true
-		}
-	}
-	return BoilerSetpoint{}, false
-}
-
-// BoilerSetpointNames returns canonical setpoint names in a stable order.
-func BoilerSetpointNames() []string {
-	names := make([]string, 0, len(boilerSetpoints))
-	for _, setpoint := range boilerSetpoints {
-		names = append(names, setpoint.Name)
-	}
-	return names
-}
-
-// RuleSpec describes one rule bit exposed by the adapter.
+// RuleSpec describes one rule bit exposed by the adapter. ID is the rule bit
+// reported by WATER_TANK_RULE_STATE (and used in every rule mask): bit0 MinTemp,
+// bit1 HighProd, bit2 HotWaterBoost, bit3 Legionella, bit4 LowTempBoost,
+// bit5 HeatPumpControl (heat-pump aggregator), bit6 BoilerControl (boiler
+// aggregator). The controller owns the layout - never renumber these locally.
 type RuleSpec struct {
-	ID   int
-	Name string
+	ID      int
+	Name    string
+	OneShot bool
 }
 
 var ruleSpecs = []RuleSpec{
 	{ID: 1, Name: "MIN_TEMPERATURE"},
 	{ID: 2, Name: "HIGH_PRODUCTION_YIELD"},
-	{ID: 4, Name: "HOT_WATER_BOOST"},
-	{ID: 8, Name: "LEGIONELLA"},
+	{ID: 4, Name: "HOT_WATER_BOOST", OneShot: true},
+	{ID: 8, Name: "LEGIONELLA", OneShot: true},
 	{ID: 16, Name: "LOW_TEMPERATURE_BOOST"},
-	{ID: 16384, Name: "HEAT_PUMP_CONTROL"},
-	{ID: 32768, Name: "BOILER_CONTROL"},
+	{ID: 32, Name: "HEAT_PUMP_CONTROL"},
+	{ID: 64, Name: "BOILER_CONTROL"},
 }
 
 // LookupRule resolves a rule name case-insensitively and returns the canonical
@@ -71,6 +38,13 @@ func LookupRule(name string) (RuleSpec, bool) {
 // RuleCount returns the number of rules known to GoWater.
 func RuleCount() int {
 	return len(ruleSpecs)
+}
+
+// IsOneShotRule reports whether a rule is a one-shot action that self-disables
+// after reaching its target.
+func IsOneShotRule(name string) bool {
+	spec, ok := LookupRule(name)
+	return ok && spec.OneShot
 }
 
 // ConfigParamSpec is the single source of truth for writable water tank
@@ -94,6 +68,8 @@ var configParamSpecs = []ConfigParamSpec{
 	{Group: "highProd", Param: "pvThreshold", AdapterName: "highProdPvThreshold", Min: -32768, Max: 32767},
 	{Group: "highProd", Param: "importLimit", AdapterName: "highProdImportLimit", Min: 0, Max: 65535},
 
+	{Group: "hotWaterBoost", Param: "target", AdapterName: "hotWaterBoostTarget", Min: 0, Max: 90},
+
 	{Group: "lowTempBoost", Param: "trigger", AdapterName: "lowTempBoostTrigger", Min: 0, Max: 90},
 	{Group: "lowTempBoost", Param: "target", AdapterName: "lowTempBoostTarget", Min: 0, Max: 90},
 
@@ -104,6 +80,10 @@ var configParamSpecs = []ConfigParamSpec{
 
 	{Group: "boiler", Param: "sensorTimeoutMin", AdapterName: "boilerSensorTimeout", Min: 0, Max: 255},
 	{Group: "boiler", Param: "efficiencyTimeoutMin", AdapterName: "boilerEfficiencyTimeout", Min: 0, Max: 255},
+
+	{Group: "system", Param: "topSensorOffset", AdapterName: "systemTopSensorOffset", Min: -32768, Max: 32767},
+	{Group: "system", Param: "bottomSensorOffset", AdapterName: "systemBottomSensorOffset", Min: -32768, Max: 32767},
+	{Group: "system", Param: "logLevel", AdapterName: "systemLogLevel", Min: 0, Max: 6},
 }
 
 // IsConfigGroup reports whether the group is known.
@@ -164,5 +144,13 @@ func (s ConfigParamSpec) Apply(config *WaterTankConfig, value int32) {
 		config.Boiler.SensorTimeoutMin = value
 	case "boilerEfficiencyTimeout":
 		config.Boiler.EfficiencyTimeoutMin = value
+	case "hotWaterBoostTarget":
+		config.HotWaterBoost.Target = value
+	case "systemTopSensorOffset":
+		config.System.TopSensorOffset = value
+	case "systemBottomSensorOffset":
+		config.System.BottomSensorOffset = value
+	case "systemLogLevel":
+		config.System.LogLevel = value
 	}
 }

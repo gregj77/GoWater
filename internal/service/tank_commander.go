@@ -24,34 +24,17 @@ func NewTankCommander(client grpcclient.Client, cache *TankService) *TankCommand
 	return &TankCommander{client: client, cache: cache}
 }
 
-func (c *TankCommander) SetBoiler(ctx context.Context, setpoint string) error {
-	spec, ok := models.LookupBoilerSetpoint(setpoint)
-	if !ok {
-		return validationError("setpoint", "must be one of "+strings.Join(models.BoilerSetpointNames(), ", "))
-	}
-
-	start := time.Now()
-	err := c.client.SetBoiler(ctx, spec.Name)
-	metrics.ObserveCommand("set_boiler", err, time.Since(start).Seconds())
+// RefreshRules performs an on-demand WATER_TANK_RULE_STATE read, installs the
+// snapshot in the cache and returns it. Rules are not streamed: the REST API
+// (GET /api/v1/watertank/rules) and the UI pull them only when asked, and the
+// command path falls back to this read when its cache is still cold.
+func (c *TankCommander) RefreshRules(ctx context.Context) ([]models.RuleStatus, error) {
+	rules, err := c.client.GetRules(ctx)
 	if err != nil {
-		return classifyUpstreamWrite(err)
+		return nil, classifyUpstreamRead(err)
 	}
-
-	// boiler.outputTemperature is the controller's live ramped output, not the
-	// requested setpoint. Do not overwrite it with the command value.
-	return nil
-}
-
-func (c *TankCommander) SetHeatPump(ctx context.Context, on bool) error {
-	start := time.Now()
-	err := c.client.SetHeatPump(ctx, on)
-	metrics.ObserveCommand("set_heat_pump", err, time.Since(start).Seconds())
-	if err != nil {
-		return classifyUpstreamWrite(err)
-	}
-
-	c.cache.applyHeatPumpRelay(on)
-	return nil
+	c.cache.replaceRules(rules, time.Now())
+	return rules, nil
 }
 
 func (c *TankCommander) SetRuleEnabled(ctx context.Context, name string, enabled bool) error {
@@ -62,7 +45,13 @@ func (c *TankCommander) SetRuleEnabled(ctx context.Context, name string, enabled
 
 	rules, rulesUpdatedAt := c.cache.RulesSnapshot()
 	if len(rules) < models.RuleCount() {
-		return ErrRulesUnavailable
+		// Rules are no longer streamed, so a cold cache means the UI has not
+		// refreshed yet; pull the current snapshot on demand before editing the
+		// policy mask.
+		if _, err := c.RefreshRules(ctx); err != nil {
+			return ErrRulesUnavailable
+		}
+		rules, rulesUpdatedAt = c.cache.RulesSnapshot()
 	}
 
 	enabledSet := make(map[string]bool, len(rules))
@@ -113,7 +102,45 @@ func (c *TankCommander) SetRuleEnabled(ctx context.Context, name string, enabled
 	}
 
 	c.cache.applyRuleEnabled(rulesUpdatedAt, spec.Name, enabled)
+	if !enabled {
+		c.cache.applyRuleStopped(spec.Name)
+		return nil
+	}
+	if !spec.OneShot {
+		return nil
+	}
+
+	// A one-shot that already completed (or was cancelled) stays latched off
+	// when its bit is merely re-sent in the policy mask, so an explicit trigger
+	// is what actually starts the run. The mask holds only this rule, so it can
+	// never touch an aggregator bit.
+	start = time.Now()
+	err = c.client.TriggerRules(ctx, []string{spec.Name})
+	metrics.ObserveCommand("trigger_rule", err, time.Since(start).Seconds())
+	if err != nil {
+		slog.Warn("cannot trigger one-shot rule", "rule", spec.Name, "error", err)
+		return classifyUpstreamWrite(err)
+	}
+
+	c.cache.applyRuleStarted(spec.Name)
+	go c.refreshRules()
 	return nil
+}
+
+func (c *TankCommander) refreshRules() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Give the controller a moment to process the command and update its active
+	// rule mask before reading it back.
+	time.Sleep(500 * time.Millisecond)
+
+	rules, err := c.client.GetRules(ctx)
+	if err != nil {
+		slog.Warn("cannot refresh rules after one-shot trigger", "error", err)
+		return
+	}
+	c.cache.replaceRules(rules, time.Now())
 }
 
 func (c *TankCommander) WriteConfig(ctx context.Context, group, param string, value int32) error {

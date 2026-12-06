@@ -25,9 +25,21 @@ var (
 		Name: "watertank_heat_pump_relay_on",
 		Help: "Heat pump relay state (1 = on, 0 = off).",
 	})
-	requestedTemperature = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "watertank_requested_temperature_celsius",
-		Help: "Boiler requested output temperature in Celsius (90 = off).",
+	heatPumpRequestCount = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "watertank_heat_pump_request_count",
+		Help: "Number of rules currently requesting the heat pump.",
+	})
+	boilerSetpoint = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "watertank_boiler_setpoint_celsius",
+		Help: "Aggregated gas boiler setpoint in Celsius (90 = no request).",
+	})
+	boilerGivenTemperature = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "watertank_boiler_given_temperature_celsius",
+		Help: "Temperature the emulated NTC sensor feeds to the gas boiler in Celsius (90 = idle/off).",
+	})
+	heatingProgress = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "watertank_heating_progress_percent",
+		Help: "Boiler heating progress in percent (-1 = last cycle ended in a safety stop).",
 	})
 	currentPower = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "watertank_current_power_watts",
@@ -77,7 +89,10 @@ func Register() {
 			topTemperature,
 			bottomTemperature,
 			heatPumpRelayOn,
-			requestedTemperature,
+			heatPumpRequestCount,
+			boilerSetpoint,
+			boilerGivenTemperature,
+			heatingProgress,
 			currentPower,
 			ruleActive,
 			ruleEnabled,
@@ -95,7 +110,10 @@ func ObserveStatus(status models.WaterTankStatus) {
 	topTemperature.Set(status.Top.Temperature)
 	bottomTemperature.Set(status.Bottom.Temperature)
 	heatPumpRelayOn.Set(boolValue(status.HeatPump.RelayOn))
-	requestedTemperature.Set(status.Boiler.OutputTemperature)
+	heatPumpRequestCount.Set(float64(status.HeatPump.RequestCount))
+	boilerSetpoint.Set(float64(status.Boiler.Setpoint))
+	boilerGivenTemperature.Set(float64(status.Boiler.GivenToBoiler))
+	heatingProgress.Set(float64(status.HeatingProgress))
 }
 
 func ObserveEnergy(watts int32) {

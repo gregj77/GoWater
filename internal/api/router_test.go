@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gregj77/GoWater/internal/config"
 	"github.com/gregj77/GoWater/internal/models"
+	"github.com/gregj77/GoWater/internal/service"
 )
 
 type fakeTank struct {
@@ -21,6 +23,8 @@ type fakeTank struct {
 	configAt time.Time
 	energy   int32
 	energyAt time.Time
+	history  []models.EnergySample
+	historyC int
 }
 
 func (f *fakeTank) GetStatus() models.WaterTankStatus { return f.status }
@@ -31,28 +35,23 @@ func (f *fakeTank) GetConfig() models.WaterTankConfig { return f.config }
 func (f *fakeTank) ConfigUpdatedAt() time.Time        { return f.configAt }
 func (f *fakeTank) GetEnergy() int32                  { return f.energy }
 func (f *fakeTank) EnergyUpdatedAt() time.Time        { return f.energyAt }
+func (f *fakeTank) GetEnergyHistory() []models.EnergySample {
+	return f.history
+}
+
+func (f *fakeTank) EnergyHistoryCapacity() int {
+	if f.historyC > 0 {
+		return f.historyC
+	}
+	return service.EnergyHistoryCapacity
+}
 
 type fakeWriter struct {
-	setBoiler      func(string) error
-	setHeatPump    func(bool) error
 	setRuleEnabled func(string, bool) error
 	writeConfig    func(string, string, int32) error
 	resetConfig    func(int32) error
 	notifyEnergy   func(int32) error
-}
-
-func (f *fakeWriter) SetBoiler(_ context.Context, setpoint string) error {
-	if f.setBoiler != nil {
-		return f.setBoiler(setpoint)
-	}
-	return nil
-}
-
-func (f *fakeWriter) SetHeatPump(_ context.Context, on bool) error {
-	if f.setHeatPump != nil {
-		return f.setHeatPump(on)
-	}
-	return nil
+	refreshRules   func() ([]models.RuleStatus, error)
 }
 
 func (f *fakeWriter) SetRuleEnabled(_ context.Context, name string, enabled bool) error {
@@ -83,6 +82,13 @@ func (f *fakeWriter) NotifyEnergy(_ context.Context, watts int32) error {
 	return nil
 }
 
+func (f *fakeWriter) RefreshRules(context.Context) ([]models.RuleStatus, error) {
+	if f.refreshRules != nil {
+		return f.refreshRules()
+	}
+	return nil, nil
+}
+
 func testIntervals() config.ReadIntervals {
 	return config.ReadIntervals{
 		Status: 60 * time.Second,
@@ -96,10 +102,11 @@ func TestRouterStatus(t *testing.T) {
 	now := time.Now()
 	tank := &fakeTank{
 		status: models.WaterTankStatus{
-			Top:      models.SensorStatus{Temperature: 21.3, Status: "LOW"},
-			Bottom:   models.SensorStatus{Temperature: 20.1, Status: "LOW"},
-			Boiler:   models.BoilerOutput{OutputTemperature: 90},
-			HeatPump: models.HeatPumpStatus{RelayOn: true},
+			Top:             models.SensorStatus{Temperature: 21.3, Status: "LOW"},
+			Bottom:          models.SensorStatus{Temperature: 20.1, Status: "LOW"},
+			HeatPump:        models.HeatPumpStatus{RelayOn: true, RequestCount: 1},
+			Boiler:          models.BoilerStatus{Setpoint: 90, GivenToBoiler: 55},
+			HeatingProgress: 10,
 		},
 		statusAt: now.Add(-10 * time.Second),
 	}
@@ -163,6 +170,83 @@ func TestRouterEnergy(t *testing.T) {
 	}
 }
 
+func TestRouterEnergyHistory(t *testing.T) {
+	now := time.Now()
+	tank := &fakeTank{
+		energy:   -250,
+		energyAt: now.Add(-5 * time.Second),
+		history: []models.EnergySample{
+			{At: now.Add(-90 * time.Second), Watts: 480},
+			{At: now.Add(-45 * time.Second), Watts: -120},
+			{At: now.Add(-time.Second), Watts: -250},
+		},
+	}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/energy/history", nil)
+	router := NewRouter(tank, &fakeWriter{}, testIntervals(), now)
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+
+	var response struct {
+		Points   []models.EnergySample `json:"points"`
+		Capacity int                   `json:"capacity"`
+		Meta     Meta                  `json:"meta"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Points) != 3 {
+		t.Fatalf("points = %d, want 3", len(response.Points))
+	}
+	if response.Points[0].Watts != 480 || response.Points[2].Watts != -250 {
+		t.Errorf("points = %+v", response.Points)
+	}
+	if !response.Points[0].At.Before(response.Points[2].At) {
+		t.Errorf("points are not in chronological order: %+v", response.Points)
+	}
+	if response.Capacity != service.EnergyHistoryCapacity {
+		t.Errorf("capacity = %d, want %d", response.Capacity, service.EnergyHistoryCapacity)
+	}
+	if response.Meta.Freshness != "fresh" {
+		t.Errorf("freshness = %q, want fresh", response.Meta.Freshness)
+	}
+}
+
+func TestRouterEnergyHistoryWithoutPoints(t *testing.T) {
+	now := time.Now()
+	tank := &fakeTank{energy: 0, energyAt: now}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/energy/history", nil)
+	router := NewRouter(tank, &fakeWriter{}, testIntervals(), now)
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, `"points":[]`) {
+		t.Errorf("body = %s, want an empty JSON array", body)
+	}
+}
+
+func TestRouterEnergyHistoryEmptyCache(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/energy/history", nil)
+	router := NewRouter(&fakeTank{}, &fakeWriter{}, testIntervals(), time.Now())
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", recorder.Code)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("content type = %q, want application/problem+json", got)
+	}
+}
+
 func TestRouterEmptyCache(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/watertank/status", nil)
@@ -182,5 +266,54 @@ func TestRouterEmptyCache(t *testing.T) {
 	}
 	if problem.Status != http.StatusServiceUnavailable {
 		t.Errorf("problem status = %d, want 503", problem.Status)
+	}
+}
+
+func TestRouterRules(t *testing.T) {
+	now := time.Now()
+	writer := &fakeWriter{refreshRules: func() ([]models.RuleStatus, error) {
+		return []models.RuleStatus{
+			{ID: 1, Name: "MIN_TEMPERATURE", IsActive: true, IsEnabled: true, State: models.RuleStateRunning},
+			{ID: 8, Name: "LEGIONELLA", State: models.RuleStateDisabled},
+		}, nil
+	}}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/watertank/rules", nil)
+	NewRouter(&fakeTank{}, writer, testIntervals(), now).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+
+	var response struct {
+		Rules []models.RuleStatus `json:"rules"`
+		Meta  Meta                `json:"meta"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Rules) != 2 {
+		t.Fatalf("rules = %d, want 2", len(response.Rules))
+	}
+	if response.Rules[0].State != models.RuleStateRunning || response.Rules[1].State != models.RuleStateDisabled {
+		t.Errorf("states = %+v", response.Rules)
+	}
+	if response.Meta.Freshness != "fresh" {
+		t.Errorf("freshness = %q, want fresh", response.Meta.Freshness)
+	}
+}
+
+func TestRouterRulesMapsUpstreamError(t *testing.T) {
+	writer := &fakeWriter{refreshRules: func() ([]models.RuleStatus, error) {
+		return nil, service.ErrUpstreamTimeout
+	}}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/watertank/rules", nil)
+	NewRouter(&fakeTank{}, writer, testIntervals(), time.Now()).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, want 504", recorder.Code)
 	}
 }

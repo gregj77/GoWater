@@ -4,7 +4,19 @@
   const API = "/api/v1";
   const POLL_STATUS_MS = 12000;
   const POLL_SLOW_MS = 60000;
-  const ENERGY_SCALE_W = 5000;
+  const ENERGY_IMPORT_MAX_W = 11000;   // gauge right half: 0 W → 11 kW import
+  const ENERGY_EXPORT_MAX_W = 8000;    // gauge left half: 0 W → 8 kW production
+  const ENERGY_HISTORY_LIMIT = 512;    // mirrors service.EnergyHistoryCapacity
+  const ENERGY_CHART_MIN_SPAN_W = 500; // keeps a nearly flat series readable
+  const ENERGY_CHART_PAD = { top: 12, right: 12, bottom: 22, left: 54 };
+  const ENERGY_CHART_COLORS = {
+    export: { line: "rgba(52, 211, 153, 0.95)", fill: "rgba(52, 211, 153, 0.16)" },
+    import: { line: "rgba(251, 113, 133, 0.95)", fill: "rgba(251, 113, 133, 0.16)" },
+    zero: "rgba(148, 180, 214, 0.6)",
+    grid: "rgba(148, 180, 214, 0.14)",
+    label: "rgba(144, 166, 191, 0.85)",
+    hover: "rgba(231, 240, 251, 0.35)"
+  };
   const MAX_TEMP_C = 90;
 
   const TEMPERATURE_COLOR_STOPS = [
@@ -15,15 +27,16 @@
     { at: 1, rgb: [251, 113, 133] }
   ];
 
-  // Mirrors models.BoilerSetpoint; the backend validates every command.
-  const SETPOINTS = [
-    { name: "REQUEST_25_CELSIUS", value: 25, label: "25°C" },
-    { name: "REQUEST_35_CELSIUS", value: 35, label: "35°C" },
-    { name: "REQUEST_45_CELSIUS", value: 45, label: "45°C" },
-    { name: "REQUEST_55_CELSIUS", value: 55, label: "55°C" },
-    { name: "REQUEST_65_CELSIUS", value: 65, label: "65°C" },
-    { name: "REQUEST_75_CELSIUS", value: 75, label: "75°C" },
-    { name: "SWITCH_OFF", value: 90, label: "OFF", off: true }
+  // ArduinoLog verbosity levels used by the controller debug console
+  // (SYSTEM group, holding register 334, 0..6).
+  const LOG_LEVEL_OPTIONS = [
+    { value: 0, label: "0 · Silent" },
+    { value: 1, label: "1 · Fatal" },
+    { value: 2, label: "2 · Error" },
+    { value: 3, label: "3 · Warning" },
+    { value: 4, label: "4 · Notice" },
+    { value: 5, label: "5 · Trace" },
+    { value: 6, label: "6 · Verbose" }
   ];
 
   // Mirrors models.ConfigParamSpec. The Go API remains the source of truth for
@@ -56,6 +69,16 @@
       ]
     },
     {
+      key: "hotWaterBoost",
+      label: "HOT_WATER_BOOST",
+      humanLabel: "Hot water boost",
+      rule: "HOT_WATER_BOOST",
+      ruleId: 4,
+      fields: [
+        { param: "target", label: "Target", path: ["hotWaterBoost", "target"], min: 0, max: 90, unit: "°C", hint: "Boiler target requested by the one-shot hot water boost rule (default 65 °C)." }
+      ]
+    },
+    {
       key: "lowTempBoost",
       label: "LOW_TEMPERATURE_BOOST",
       humanLabel: "Low temperature boost",
@@ -68,8 +91,8 @@
     },
     {
       key: "display",
-      label: "DISPLAY",
-      humanLabel: "Display zones",
+      label: "Display zones",
+      humanLabel: "Local display thresholds",
       rule: null,
       fields: [
         { param: "topColdMedium", label: "Top cold/medium", path: ["display", "top", "coldMedium"], min: 0, max: 90, unit: "°C", hint: "Upper zone cold/medium boundary." },
@@ -83,23 +106,40 @@
       label: "BOILER_CONTROL",
       humanLabel: "Boiler",
       rule: "BOILER_CONTROL",
-      ruleId: 32768,
+      ruleId: 64,
       fields: [
         { param: "sensorTimeoutMin", label: "Sensor timeout", path: ["boiler", "sensorTimeoutMin"], min: 0, max: 255, unit: "min", hint: "Sensor loss timeout." },
         { param: "efficiencyTimeoutMin", label: "Efficiency timeout", path: ["boiler", "efficiencyTimeoutMin"], min: 0, max: 255, unit: "min", hint: "Efficiency monitoring timeout." }
       ]
+    },
+    {
+      key: "system",
+      label: "System",
+      humanLabel: "Sensor calibration & diagnostics",
+      rule: null,
+      fields: [
+        { param: "topSensorOffset", label: "Top sensor offset", path: ["system", "topSensorOffset"], min: -32768, max: 32767, unit: "°C", step: 0.1, scale: 10, decimals: 1, hint: "Top probe calibration offset, in 0.1 °C steps (signed)." },
+        { param: "bottomSensorOffset", label: "Bottom sensor offset", path: ["system", "bottomSensorOffset"], min: -32768, max: 32767, unit: "°C", step: 0.1, scale: 10, decimals: 1, hint: "Bottom probe calibration offset, in 0.1 °C steps (signed)." },
+        { param: "logLevel", label: "Log level", path: ["system", "logLevel"], min: 0, max: 6, unit: "", hint: "ArduinoLog verbosity on the controller debug console.", options: LOG_LEVEL_OPTIONS }
+      ]
     }
   ];
 
-  // Bits accepted by POST /watertank/config/reset.
+  // Groups not bound to an automation rule stay in the Configuration card;
+  // rule-bound groups are edited inline in the Rules table (gear button).
+  const STANDALONE_CONFIG_GROUPS = CONFIG_GROUPS.filter((group) => !group.rule);
+
+  // Config-group bits accepted by POST /watertank/config/reset (CMD_CLEAR_CONFIG,
+  // firmware communication_interface.md §4.7): bit0 MinTemp, bit1 HighProd,
+  // bit2 HotWaterBoost, bit4 LowTempBoost, bit6 BoilerControl. Legionella has no
+  // config group, and the display/system group (bit 16) is not reachable because
+  // the adapter writes a 16-bit mask.
   const RESET_BITS = [
     { mask: 1, label: "Minimum temperature" },
     { mask: 2, label: "High production" },
     { mask: 4, label: "Hot water boost" },
-    { mask: 8, label: "Legionella" },
     { mask: 16, label: "Low temperature boost" },
-    { mask: 32, label: "Display" },
-    { mask: 32768, label: "Boiler control" }
+    { mask: 64, label: "Boiler control" }
   ];
 
   const RULE_INFO = {
@@ -118,17 +158,20 @@
     },
     HOT_WATER_BOOST: {
       defaultState: "Inactive",
-      description: "One-shot hot water boost. Requests 65 °C from the boiler, then switches off and disables itself when 65 °C is reached.",
-      activation: "Immediately when enabled — the boiler is requested at 65 °C.",
-      reset: "Top temperature ≥ 65 °C → boiler OFF and the rule disables itself. Disabling the rule also sends boiler OFF.",
-      fixedConfig: "Fixed target 65 °C. No configurable parameters."
+      oneShot: true,
+      description: "One-shot hot water boost. Requests the configured target (default 65 °C) from the boiler, then switches off and disables itself when that temperature is reached.",
+      activation: "Immediately when enabled — the boiler is requested at the configured target.",
+      reset: "Top temperature ≥ target → boiler OFF and the rule disables itself. Disabling the rule also sends boiler OFF.",
+      notes: "One-shot: after completion the rule stays armed but inactive (state Completed). Untick then tick the checkbox to run it again; unticking disarms it. Set the target with the gear icon."
     },
     LEGIONELLA: {
       defaultState: "Inactive",
+      oneShot: true,
       description: "Anti-legionella thermal disinfection. Heats the tank to 75 °C, confirms at least 70 °C, holds that temperature for 15 minutes, then finishes and switches off.",
       activation: "Immediately when enabled — the boiler is requested at 75 °C.",
       reset: "Top ≥ 70 °C starts the 15-minute hold; after the hold, boiler OFF and self-disable. If top drops to ≤ 65 °C during the hold, warm-up restarts.",
-      fixedConfig: "Fixed warm-up 75 °C, hold ≥ 70 °C for 15 min. No configurable parameters."
+      fixedConfig: "Fixed warm-up 75 °C, hold ≥ 70 °C for 15 min. No configurable parameters.",
+      notes: "One-shot: after completion the rule stays armed but inactive (state Completed). Untick then tick the checkbox to run it again; unticking disarms it."
     },
     LOW_TEMPERATURE_BOOST: {
       defaultState: "Active",
@@ -147,10 +190,22 @@
     BOILER_CONTROL: {
       defaultState: "Active",
       description: "Boiler output aggregator. Collects temperature requests from all rules, drives the boiler to the highest requested setpoint (ramped at 0.2 °C/s), and enforces safety timeouts.",
-      activation: "Any boiler setpoint request; the highest target wins. The boiler idles at 90 °C (OFF) when no request is active.",
+      activation: "Any rule sends a boiler setpoint request; the highest target wins. The boiler idles at 90 °C (OFF) when no request is active.",
       reset: "All requests released → 90 °C idle. A configured sensor timeout or efficiency fault stops the output. Disabling sends idle.",
       notes: "The aggregator must stay enabled for any rule to control the boiler hardware."
     }
+  };
+
+  // Mirrors the adapter's RuleStateValue (WATER_TANK_RULE_STATE). It explains
+  // why a rule is (not) running: disabled by policy, idle, running, finished, or
+  // stopped by a safety trip.
+  const RULE_STATE_META = {
+    RUNNING: { label: "Running", badge: "badge--on" },
+    IDLE: { label: "Idle", badge: "badge--neutral" },
+    COMPLETED: { label: "Completed", badge: "badge--neutral" },
+    TRIPPED: { label: "Tripped", badge: "badge--warning" },
+    DISABLED: { label: "Disabled", badge: "badge--off" },
+    UNKNOWN: { label: "Unknown", badge: "badge--neutral" }
   };
 
   const RULE_CONFIG = {
@@ -165,6 +220,9 @@
       { label: "Watchdog timeout", path: ["highProd", "watchdogTimeout"], unit: "min", register: 211 },
       { label: "PV threshold", path: ["highProd", "pvThreshold"], unit: "W", register: 212 },
       { label: "Import limit", path: ["highProd", "importLimit"], unit: "W", register: 213 }
+    ],
+    HOT_WATER_BOOST: [
+      { label: "Target", path: ["hotWaterBoost", "target"], unit: "°C", register: 216 }
     ],
     LOW_TEMPERATURE_BOOST: [
       { label: "Trigger", path: ["lowTempBoost", "trigger"], unit: "°C", register: 232 },
@@ -184,12 +242,12 @@
     config: null,
     configMeta: null,
     energy: null,
-    heatPumpCommand: null,
-    configGroup: CONFIG_GROUPS[0].key,
+    energyHistory: [],
+    energyHistoryCapacity: ENERGY_HISTORY_LIMIT,
+    configGroup: STANDALONE_CONFIG_GROUPS[0].key,
+    expandedRules: {},
     lastUpdateAt: null,
     pending: {
-      boiler: false,
-      heatpump: false,
       reset: false,
       rules: {},
       config: {}
@@ -367,6 +425,16 @@ function getJSON(path) {
       "last update " + formatAge(age) + " ago · " + formatTime(meta.updatedAt);
   }
 
+  // Short stamp shown right under the Rules "x/y enabled" counter.
+  function rulesRefreshedText() {
+    const meta = state.rulesMeta;
+    const age = ageSeconds(meta);
+    if (age == null) {
+      return state.connection === "offline" ? "rules: offline" : "not refreshed yet";
+    }
+    return "refreshed " + formatAge(age) + " ago · " + formatTime(meta.updatedAt);
+  }
+
   function noteUpdate(meta) {
     if (!meta || !meta.updatedAt) return;
     const date = new Date(meta.updatedAt);
@@ -385,7 +453,7 @@ function getJSON(path) {
   function renderMetaAges() {
     renderLastUpdate();
     $("#status-meta").text(metaText("Controller", state.status ? state.status.meta : null));
-    $("#rules-meta").text(metaText("Rules", state.rulesMeta));
+    $("#rules-refreshed").text(rulesRefreshedText());
     $("#config-meta").text(metaText("Configuration", state.configMeta));
     $("#energy-meta").text(metaText("Meter", state.energy ? state.energy.meta : null));
   }
@@ -420,7 +488,7 @@ function temperaturePercent(value) {
   function renderStatus() {
     const status = state.status;
     if (!status) {
-      $("#top-temperature, #bottom-temperature, #top-status, #bottom-status, #status-boiler-output, #status-heatpump").text("—");
+      $("#top-temperature, #bottom-temperature, #top-status, #bottom-status, #status-boiler-setpoint, #status-boiler-output, #status-heatpump, #status-heating-progress").text("—");
       $("#top-bar, #bottom-bar").css("width", "0%");
       $("#tank-fill").css({ height: "0%", background: "", borderTopColor: "" }).removeClass("tank-fill--warm tank-fill--hot");
       $("#tank-top-marker, #tank-bottom-marker").css({ bottom: "0%", borderColor: "" }).find("span").text("—");
@@ -429,11 +497,7 @@ function temperaturePercent(value) {
       $("#tank-bottom-legend").text("Bottom —");
       setFreshness($("#status-freshness"), null);
       $("#status-meta").text(metaText("Controller", null));
-      $("#boiler-current").text("—").removeClass("badge--on badge--off badge--warning").addClass("badge--neutral");
-      $("#heatpump-badge").text("—").removeClass("badge--on badge--off").addClass("badge--neutral");
-      $("#heatpump-label").text("Waiting for state");
-      $("#heatpump-toggle").prop("checked", false).prop("disabled", true);
-      $("#status-boiler-hint, #status-heatpump-hint").text("—");
+      $("#status-boiler-setpoint-hint, #status-boiler-hint, #status-heatpump-hint, #status-heating-progress-hint").text("—");
       return;
     }
 
@@ -475,72 +539,34 @@ function temperaturePercent(value) {
     $("#tank-top-legend").text("Top " + formatTemperature(top.temperature));
     $("#tank-bottom-legend").text("Bottom " + formatTemperature(bottom.temperature));
 
-    const boilerOff = finiteNumber(boiler.outputTemperature) && boiler.outputTemperature >= 89.9;
-    $("#status-boiler-output").text(boilerOff ? "OFF" : formatTemperature(boiler.outputTemperature));
-    $("#status-boiler-hint").text(boilerOff ? "Gas boiler is at idle" : "Live ramped analog output");
-    const relayOn = effectiveHeatPumpRelay(status);
+    const setpointIdle = !finiteNumber(boiler.setpoint) || boiler.setpoint >= 89.9;
+    $("#status-boiler-setpoint").text(setpointIdle ? "NO REQ" : formatTemperature(boiler.setpoint));
+    $("#status-boiler-setpoint-hint").text(setpointIdle ? "No active boiler request" : "Aggregated request from the rules");
+    const boilerIdle = !finiteNumber(boiler.givenToBoiler) || boiler.givenToBoiler >= 89.9;
+    $("#status-boiler-output").text(boilerIdle ? "OFF" : formatTemperature(boiler.givenToBoiler));
+    $("#status-boiler-hint").text(boilerIdle ? "Gas boiler is at idle" : "Live NTC temperature to the boiler");
+    const relayOn = Boolean(heatPump.relayOn);
+    const requests = finiteNumber(heatPump.requestCount) ? heatPump.requestCount : 0;
+    const requestLabel = requests + " request" + (requests === 1 ? "" : "s");
     $("#status-heatpump").text(relayOn ? "ON" : "OFF");
-    $("#status-heatpump-hint").text(relayOn ? "Relay is closed" : "Relay is open");
+    $("#status-heatpump-hint").text((relayOn ? "Relay closed" : "Relay open") + " · " + requestLabel);
+    const progress = finiteNumber(status.heatingProgress) ? status.heatingProgress : null;
+    $("#status-heating-progress").text(progress == null || progress < 0 ? "—" : progress + "%");
+    $("#status-heating-progress-hint").text(
+      progress == null ? "Unknown" : (progress < 0 ? "Last cycle ended in a safety stop" : "Towards the boiler target")
+    );
 
     setFreshness($("#status-freshness"), status.meta);
     $("#status-meta").text(metaText("Controller", status.meta));
     noteUpdate(status.meta);
-    renderBoilerState(status);
-    renderHeatPumpState(status);
-  }
-
-  function renderBoilerState(status) {
-    const output = status && status.boiler ? status.boiler.outputTemperature : null;
-    const off = finiteNumber(output) && output >= 89.9;
-    const $current = $("#boiler-current");
-    $current.text(off ? "OFF" : formatTemperature(output))
-      .removeClass("badge--on badge--off badge--warning badge--neutral")
-      .addClass(off ? "badge--off" : "badge--on");
-
-    // These buttons are commands, not state. The live output ramps toward the
-    // requested temperature, so it must not highlight a setpoint button.
-    $("#boiler-buttons .setpoint-button").removeClass("is-active").removeAttr("aria-pressed");
-    $("#boiler-meta").text(off
-      ? "Live output is at idle (90 °C). Buttons send manual requests."
-      : "Live boiler output; the controller ramps toward the requested temperature.");
-    if (ruleIsEnabled("BOILER_CONTROL") === false) {
-      $("#boiler-meta").text("BOILER_CONTROL is disabled — manual requests are accepted but ignored by the controller.");
-    }
-  }
-
-  function effectiveHeatPumpRelay(status) {
-    const command = state.heatPumpCommand;
-    if (command && Date.now() < command.until) return Boolean(command.value);
-    return Boolean(status && status.heatPump && status.heatPump.relayOn);
-  }
-
-  function ruleIsEnabled(name) {
-    const rule = (state.rules || []).find((item) =>
-      String(item.name || "").toUpperCase() === String(name || "").toUpperCase()
-    );
-    return rule ? Boolean(rule.isEnabled) : null;
-  }
-
-  function renderHeatPumpState(status) {
-    const relayOn = effectiveHeatPumpRelay(status);
-    $("#heatpump-toggle").prop("checked", relayOn).prop("disabled", state.pending.heatpump || !status);
-    $("#heatpump-badge").text(relayOn ? "ON" : "OFF")
-      .removeClass("badge--on badge--off badge--warning badge--neutral")
-      .addClass(relayOn ? "badge--on" : "badge--off");
-    $("#heatpump-label").text(relayOn ? "Relay is closed" : "Relay is open");
-    if (ruleIsEnabled("HEAT_PUMP_CONTROL") === false) {
-      $("#heatpump-meta").text("HEAT_PUMP_CONTROL is disabled — relay commands are ignored by the controller.");
-    } else {
-      $("#heatpump-meta").text(status && status.meta ? metaText("Relay", status.meta) : "The switch follows the last adapter read.");
-    }
   }
 
   function renderEnergy() {
     const energy = state.energy;
     if (!energy) {
-      $("#energy-watts").text("—");
+      $("#energy-watts").text("—").removeClass("is-neutral");
       $("#energy-direction").text("idle").removeClass("badge--import badge--export badge--neutral").addClass("badge--neutral");
-      $("#energy-bar").css("width", "0%").removeClass("energy-gauge-fill--export");
+      renderEnergyGauge(0);
       $("#energy-meta").text(metaText("Meter", null));
       return;
     }
@@ -548,16 +574,337 @@ function temperaturePercent(value) {
     const watts = finiteNumber(energy.watts) ? energy.watts : 0;
     const exportEnergy = watts < 0;
     const idle = watts === 0;
-    $("#energy-watts").text(formatWatts(watts));
+    $("#energy-watts").text(formatWatts(watts)).toggleClass("is-neutral", idle);
     $("#energy-direction")
       .text(idle ? "idle" : (exportEnergy ? "export" : "import"))
       .removeClass("badge--import badge--export badge--neutral")
       .addClass(idle ? "badge--neutral" : (exportEnergy ? "badge--export" : "badge--import"));
-    $("#energy-bar")
-      .css("width", clamp((Math.abs(watts) / ENERGY_SCALE_W) * 100, 0, 100) + "%")
-      .toggleClass("energy-gauge-fill--export", exportEnergy);
+    renderEnergyGauge(watts);
     $("#energy-meta").text(metaText("Meter", energy.meta));
+    mergeEnergySample(watts, energy.meta);
     noteUpdate(energy.meta);
+  }
+
+  // Gauge geometry: the bar always starts at the left edge and its END marks the
+  // balance on a linear scale — left edge = -ENERGY_EXPORT_MAX_W, centre = 0 W
+  // (the blue neutral marker), right edge = +ENERGY_IMPORT_MAX_W. Import makes the
+  // bar longer, production makes it shorter. The part up to the neutral centre is
+  // green, the import overhang fades into red.
+  function renderEnergyGauge(watts) {
+    const $bar = $("#energy-bar");
+    const $gauge = $("#energy-gauge");
+    const value = finiteNumber(watts) ? watts : 0;
+
+    if (value === 0) {
+      $bar.removeClass("is-import is-export").addClass("is-idle").css({ width: "50%", background: "var(--green)" });
+      $gauge.attr("title", "0 W — neutral");
+      $gauge.attr("aria-label", "Energy balance 0 W: neutral.");
+      return;
+    }
+
+    const exporting = value < 0;
+    const magnitude = Math.abs(value);
+    const widthPercent = exporting
+      ? clamp(50 - (magnitude / ENERGY_EXPORT_MAX_W) * 50, 0, 50)
+      : clamp(50 + (magnitude / ENERGY_IMPORT_MAX_W) * 50, 50, 100);
+
+    if (exporting) {
+      $bar.removeClass("is-import is-idle").addClass("is-export").css({ width: widthPercent + "%", background: "var(--green)" });
+    } else {
+      // The neutral centre sits at 50 % of the track, i.e. at zeroStop % of the bar.
+      const zeroStop = (50 / widthPercent) * 100;
+      $bar.removeClass("is-export is-idle").addClass("is-import").css({
+        width: widthPercent + "%",
+        background:
+          "linear-gradient(90deg, var(--green) 0%, var(--green) " + zeroStop.toFixed(2) + "%, var(--red) 100%)"
+      });
+    }
+
+    const limit = exporting ? ENERGY_EXPORT_MAX_W : ENERGY_IMPORT_MAX_W;
+    const label =
+      (exporting ? "Production " : "Import ") +
+      formatWatts(magnitude) +
+      " W of " +
+      formatWatts(limit) +
+      " W" +
+      (magnitude >= limit ? " (gauge limit)" : "");
+    $gauge.attr("title", label);
+    $gauge.attr("aria-label", "Energy balance " + label + ".");
+  }
+
+  let energyChartGeometry = null;
+  let energyChartHover = null;
+
+  function formatClock(value) {
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(date);
+  }
+
+  // Accepts the /energy/history payload and returns ascending samples (time in ms).
+  function normalizeEnergyHistory(points, capacity) {
+    const samples = [];
+    (Array.isArray(points) ? points : []).forEach((point) => {
+      const at = point && point.at ? new Date(point.at).getTime() : NaN;
+      if (Number.isNaN(at) || !finiteNumber(point.watts)) return;
+      samples.push({ at: at, watts: point.watts });
+    });
+    samples.sort((left, right) => left.at - right.at);
+    const limit = finiteNumber(capacity) && capacity > 0 ? Math.floor(capacity) : ENERGY_HISTORY_LIMIT;
+    return samples.slice(-limit);
+  }
+
+  // The live /energy/current poll appends its own point, so the chart follows the
+  // meter without waiting for the slower history poll; the next history response
+  // replaces the whole series with the server-side truth.
+  function mergeEnergySample(watts, meta) {
+    if (!finiteNumber(watts) || !meta || !meta.updatedAt) return;
+    const at = new Date(meta.updatedAt).getTime();
+    if (Number.isNaN(at)) return;
+
+    const history = state.energyHistory;
+    const newest = history.length ? history[history.length - 1] : null;
+    if (newest && newest.at >= at) return;
+
+    history.push({ at: at, watts: watts });
+    const limit = state.energyHistoryCapacity || ENERGY_HISTORY_LIMIT;
+    while (history.length > limit) history.shift();
+    renderEnergyChart();
+  }
+
+  function energyHistoryRangeText(samples) {
+    if (!samples.length) return "—";
+    const first = samples[0].at;
+    const last = samples[samples.length - 1].at;
+    return formatClock(first) + " → " + formatClock(last) + " · " + formatAge(Math.max(0, (last - first) / 1000));
+  }
+
+  function renderEnergyChart() {
+    const samples = state.energyHistory;
+    $("#energy-history-empty").prop("hidden", samples.length > 0);
+    $("#energy-history-count").text(samples.length + " / " + (state.energyHistoryCapacity || ENERGY_HISTORY_LIMIT) + " points");
+    $("#energy-history-range").text(energyHistoryRangeText(samples));
+    drawEnergyChart(samples);
+  }
+
+  function energyChartColor(watts) {
+    return watts < 0 ? ENERGY_CHART_COLORS.export : ENERGY_CHART_COLORS.import;
+  }
+
+  function drawEnergyChart(samples) {
+    const canvas = document.getElementById("energy-chart");
+    if (!canvas || !canvas.getContext) return;
+
+    const ratio = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(180, Math.round(rect.width || canvas.clientWidth || 320));
+    const height = Math.max(140, Math.round(rect.height || canvas.clientHeight || 200));
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const left = ENERGY_CHART_PAD.left;
+    const right = Math.max(left + 1, width - ENERGY_CHART_PAD.right);
+    const top = ENERGY_CHART_PAD.top;
+    const bottom = Math.max(top + 1, height - ENERGY_CHART_PAD.bottom);
+    const plotWidth = right - left;
+    const plotHeight = bottom - top;
+
+    // Y axis: production is negative (below zero), import is positive (above).
+    // Zero always stays inside the range, so the sign keeps its meaning.
+    let minWatts = 0;
+    let maxWatts = 0;
+    samples.forEach((sample) => {
+      minWatts = Math.min(minWatts, sample.watts);
+      maxWatts = Math.max(maxWatts, sample.watts);
+    });
+    let span = maxWatts - minWatts;
+    if (span < ENERGY_CHART_MIN_SPAN_W) {
+      const grow = (ENERGY_CHART_MIN_SPAN_W - span) / 2;
+      minWatts -= grow;
+      maxWatts += grow;
+      span = maxWatts - minWatts;
+    }
+    const pad = span * 0.12;
+    minWatts -= pad;
+    maxWatts += pad;
+    span = maxWatts - minWatts;
+
+    const yOf = (watts) => bottom - ((watts - minWatts) / span) * plotHeight;
+
+    // X axis: the sample timestamps themselves, so real gaps stay visible.
+    const firstAt = samples.length ? samples[0].at : Date.now();
+    const lastAt = samples.length ? samples[samples.length - 1].at : firstAt;
+    const timeSpan = lastAt - firstAt;
+    const xOf = (at) => (timeSpan <= 0 ? left + plotWidth / 2 : left + ((at - firstAt) / timeSpan) * plotWidth);
+
+    energyChartGeometry = { samples: samples, xOf: xOf, yOf: yOf };
+
+    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.lineWidth = 1;
+
+    // Horizontal grid + watt labels.
+    const steps = 4;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let index = 0; index <= steps; index += 1) {
+      const watts = maxWatts - (span * index) / steps;
+      const y = yOf(watts);
+      ctx.strokeStyle = ENERGY_CHART_COLORS.grid;
+      ctx.beginPath();
+      ctx.moveTo(left, Math.round(y) + 0.5);
+      ctx.lineTo(right, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.fillStyle = ENERGY_CHART_COLORS.label;
+      ctx.fillText(formatWatts(Math.round(watts)), left - 8, y);
+    }
+
+    const zeroY = yOf(0);
+    ctx.save();
+    ctx.strokeStyle = ENERGY_CHART_COLORS.zero;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(left, Math.round(zeroY) + 0.5);
+    ctx.lineTo(right, Math.round(zeroY) + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Time labels under the plot.
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = ENERGY_CHART_COLORS.label;
+    if (samples.length) {
+      const labels = Math.min(4, samples.length);
+      for (let index = 0; index < labels; index += 1) {
+        const at = labels === 1 ? firstAt : firstAt + (timeSpan * index) / (labels - 1);
+        ctx.fillText(formatClock(at), clamp(xOf(at), left + 16, right - 16), bottom + 6);
+      }
+    }
+
+    // Series: area to the zero line plus the line itself, coloured by sign.
+    if (samples.length === 1) {
+      const point = samples[0];
+      ctx.fillStyle = energyChartColor(point.watts).line;
+      ctx.beginPath();
+      ctx.arc(xOf(point.at), yOf(point.watts), 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (samples.length > 1) {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 1.6;
+      for (let index = 1; index < samples.length; index += 1) {
+        const previous = samples[index - 1];
+        const current = samples[index];
+        const x0 = xOf(previous.at);
+        const x1 = xOf(current.at);
+        const y0 = yOf(previous.watts);
+        const y1 = yOf(current.watts);
+        const color = energyChartColor(previous.watts + current.watts);
+
+        ctx.fillStyle = color.fill;
+        ctx.beginPath();
+        ctx.moveTo(x0, zeroY);
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x1, zeroY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = color.line;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+
+      const newest = samples[samples.length - 1];
+      ctx.fillStyle = energyChartColor(newest.watts).line;
+      ctx.beginPath();
+      ctx.arc(xOf(newest.at), yOf(newest.watts), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (energyChartHover != null && samples[energyChartHover]) {
+      const sample = samples[energyChartHover];
+      const x = xOf(sample.at);
+      const y = yOf(sample.watts);
+      ctx.save();
+      ctx.strokeStyle = ENERGY_CHART_COLORS.hover;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, bottom);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = energyChartColor(sample.watts).line;
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      showEnergyChartTooltip(sample, x, y);
+    } else {
+      $("#energy-chart-tooltip").prop("hidden", true);
+    }
+  }
+
+  function showEnergyChartTooltip(sample, x, y) {
+    const $tooltip = $("#energy-chart-tooltip");
+    if (!$tooltip.length) return;
+
+    const direction = sample.watts < 0 ? "export" : (sample.watts > 0 ? "import" : "idle");
+    $tooltip
+      .empty()
+      .append($("<strong>").text(formatWatts(sample.watts) + " W"))
+      .append($("<span>").text(formatClock(sample.at) + " · " + direction))
+      .prop("hidden", false);
+
+    const wrapper = $tooltip.parent().get(0);
+    const bounds = wrapper ? wrapper.getBoundingClientRect().width : 0;
+    const tipWidth = $tooltip.outerWidth() || 0;
+    $tooltip.css({
+      left: clamp(x - tipWidth / 2, 0, Math.max(0, bounds - tipWidth)) + "px",
+      top: Math.max(0, y - 54) + "px"
+    });
+  }
+
+  function bindEnergyChartHandlers() {
+    const canvas = document.getElementById("energy-chart");
+    if (!canvas) return;
+
+    $(canvas).on("mousemove", (event) => {
+      const geometry = energyChartGeometry;
+      if (!geometry || !geometry.samples.length) return;
+
+      const offsetX = event.clientX - canvas.getBoundingClientRect().left;
+      let nearest = 0;
+      let best = Infinity;
+      geometry.samples.forEach((sample, index) => {
+        const distance = Math.abs(geometry.xOf(sample.at) - offsetX);
+        if (distance < best) {
+          best = distance;
+          nearest = index;
+        }
+      });
+
+      if (nearest === energyChartHover) return;
+      energyChartHover = nearest;
+      drawEnergyChart(state.energyHistory);
+    });
+
+    $(canvas).on("mouseleave", () => {
+      if (energyChartHover == null) return;
+      energyChartHover = null;
+      drawEnergyChart(state.energyHistory);
+    });
+
+    let resizeTimer = null;
+    $(window).on("resize", () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => drawEnergyChart(state.energyHistory), 140);
+    });
   }
 
   let activeRuleTooltip = null;
@@ -570,6 +917,25 @@ function temperaturePercent(value) {
       activation: "—",
       reset: "—"
     };
+  }
+
+  function isOneShotRule(rule) {
+    return Boolean(ruleInfo(rule).oneShot);
+  }
+
+  function ruleStateMeta(rule) {
+    const state = String(rule.state || "").toUpperCase();
+    if (RULE_STATE_META[state]) return RULE_STATE_META[state];
+    // Fallback for payloads without a lifecycle state.
+    return rule.isActive
+      ? { label: "Active", badge: "badge--on" }
+      : { label: "Inactive", badge: "badge--off" };
+  }
+
+  // Returns the configuration groups owned by a rule (usually exactly one).
+  function configGroupsFor(rule) {
+    const name = String(rule.name || "").toUpperCase();
+    return CONFIG_GROUPS.filter((group) => group.rule && group.rule.toUpperCase() === name);
   }
 
   function appendTooltipSection($tooltip, title, text) {
@@ -683,17 +1049,21 @@ function temperaturePercent(value) {
     if (!rules.length) {
       $("#rules-empty").prop("hidden", false).text("Waiting for rules from the adapter.");
       $("#rules-count").text("—").removeClass("badge--on badge--off").addClass("badge--neutral");
-      $("#rules-meta").text(metaText("Rules", state.rulesMeta));
+      $("#rules-refreshed").text(rulesRefreshedText());
       return;
     }
 
     $("#rules-empty").prop("hidden", true);
 
     rules.forEach((rule) => {
+      const oneShot = isOneShotRule(rule);
       const $row = $("<tr>").attr("data-rule", rule.name);
       const $nameCell = $("<td>");
       const $nameLine = $("<div>").addClass("rule-name-line");
       $("<span>").addClass("rule-name-text").text(rule.name).appendTo($nameLine);
+      if (oneShot) {
+        $("<span>").addClass("rule-one-shot").text("one-shot").appendTo($nameLine);
+      }
 
       const $info = $("<button>", {
         type: "button",
@@ -705,29 +1075,48 @@ function temperaturePercent(value) {
       attachRuleInfoHandlers(rule, $info);
       $info.appendTo($nameLine);
 
+      const hasConfig = configGroupsFor(rule).length > 0;
+      if (hasConfig) {
+        const expanded = Boolean(state.expandedRules[rule.name]);
+        const $gear = $("<button>", {
+          type: "button",
+          class: "rule-info rule-gear" + (expanded ? " is-open" : ""),
+          "aria-label": "Configure " + rule.name,
+          "aria-expanded": expanded ? "true" : "false",
+          title: "Show the settings used by " + rule.name
+        }).text("\u2699");
+        $gear.on("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleRuleConfig(rule.name);
+        });
+        $gear.appendTo($nameLine);
+      }
+
       $("<div>").addClass("rule-name")
         .append($nameLine, $("<span>").addClass("rule-id").text("id " + rule.id))
         .appendTo($nameCell);
 
+      const stateMeta = ruleStateMeta(rule);
       const $activeCell = $("<td>").append(
-        $("<span>")
-          .addClass("badge " + (rule.isActive ? "badge--on" : "badge--off"))
-          .text(rule.isActive ? "Active" : "Inactive")
+        $("<span>").addClass("badge " + stateMeta.badge).text(stateMeta.label)
       );
 
       const $toggle = $("<input>", {
         type: "checkbox",
         checked: Boolean(rule.isEnabled),
         disabled: Boolean(state.pending.rules[rule.name]),
-        "aria-label": "Enable " + rule.name
+        "aria-label": (rule.isEnabled ? "Disable " : "Enable ") + rule.name
       });
       $toggle.on("change", function () { setRule(rule, $(this)); });
-
       const $enabledCell = $("<td>").append(
         $("<label>").addClass("rule-toggle").append($toggle)
       );
 
       $row.append($nameCell, $activeCell, $enabledCell).appendTo($body);
+      if (hasConfig && state.expandedRules[rule.name]) {
+        ruleConfigDetailRow(rule).appendTo($body);
+      }
     });
 
     const enabledCount = rules.filter((rule) => rule.isEnabled).length;
@@ -735,27 +1124,131 @@ function temperaturePercent(value) {
       .text(enabledCount + "/" + rules.length + " enabled")
       .removeClass("badge--on badge--off badge--neutral")
       .addClass(enabledCount > 0 ? "badge--on" : "badge--neutral");
-    $("#rules-meta").text(metaText("Rules", state.rulesMeta));
+    $("#rules-refreshed").text(rulesRefreshedText());
     noteUpdate(state.rulesMeta);
-    if (state.status) {
-      renderBoilerState(state.status);
-      renderHeatPumpState(state.status);
-    }
   }
 
   function setRule(rule, $input) {
+    sendRuleCommand(rule, $input.prop("checked"), $input);
+  }
+
+  function toggleRuleConfig(name) {
+    state.expandedRules[name] = !state.expandedRules[name];
+    renderRules();
+  }
+
+  // Numeric scaling for a field: the API stores raw units while the form shows a
+  // friendlier unit (e.g. SYSTEM sensor offsets are 0.1 °C per count, scale 10).
+  function fieldScale(field) {
+    return finiteNumber(field.scale) && field.scale > 0 ? field.scale : 1;
+  }
+
+  function fieldStep(field) {
+    if (finiteNumber(field.step) && field.step > 0) return field.step;
+    const scale = fieldScale(field);
+    return scale > 1 ? 1 / scale : 1;
+  }
+
+  function fieldDecimals(field) {
+    return finiteNumber(field.decimals) && field.decimals >= 0 ? field.decimals : 0;
+  }
+
+  function fieldDisplay(raw, field) {
+    if (!finiteNumber(raw)) return "";
+    const scale = fieldScale(field);
+    return Number((raw / scale).toFixed(fieldDecimals(field)));
+  }
+
+  // One editable field (number input or select, + unit + Save), shared by the
+  // Configuration card and the inline rule editor so validation/saving stay in
+  // one place.
+  function configFieldNode(group, field) {
+    const key = group.key + "." + field.param;
+    const raw = getPath(state.config, field.path);
+    const scale = fieldScale(field);
+    let $control;
+
+    if (Array.isArray(field.options)) {
+      $control = $("<select>", {
+        "data-group": group.key,
+        "data-param": field.param,
+        "aria-label": group.label + ": " + field.label
+      });
+      field.options.forEach((option) => {
+        $("<option>", { value: option.value }).text(option.label).appendTo($control);
+      });
+      if (finiteNumber(raw)) $control.val(String(raw));
+    } else {
+      const attrs = {
+        type: "number",
+        step: fieldStep(field),
+        value: fieldDisplay(raw, field),
+        "data-group": group.key,
+        "data-param": field.param,
+        "aria-label": group.label + ": " + field.label
+      };
+      if (finiteNumber(field.min)) attrs.min = field.min / scale;
+      if (finiteNumber(field.max)) attrs.max = field.max / scale;
+      $control = $("<input>", attrs);
+    }
+    $control.prop("disabled", Boolean(state.pending.config[key]));
+
+    const $button = $("<button>", { type: "button", class: "button" }).text("Save");
+    $button.prop("disabled", Boolean(state.pending.config[key]));
+
+    const save = () => saveConfigField(group, field, $control, $button);
+    $button.on("click", save);
+    $control.on("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        save();
+      }
+    });
+
+    const $label = $("<label>").append(
+      $("<strong>").text(field.label),
+      $("<span>").text(field.hint)
+    );
+
+    const $row = $("<div>").addClass("config-input-row").append($control);
+    if (field.unit) $row.append($("<span>").addClass("config-unit").text(field.unit));
+    $row.append($button);
+
+    return $("<div>").addClass("config-field").append($label, $row);
+  }
+
+  // The expandable row under a rule, holding its parameters inline.
+  function ruleConfigDetailRow(rule) {
+    const $cell = $("<td>").attr("colspan", 3);
+    const $detail = $("<div>").addClass("rule-detail");
+    const groups = configGroupsFor(rule);
+
+    if (!state.config) {
+      $detail.append($("<p>").addClass("muted").text("Configuration is not loaded yet. It is fetched automatically — try again in a moment."));
+    } else {
+      const $fields = $("<div>").addClass("config-fields");
+      groups.forEach((group) => {
+        group.fields.forEach((field) => configFieldNode(group, field).appendTo($fields));
+      });
+      $detail.append($fields);
+    }
+
+    return $("<tr>").addClass("rule-detail-row").attr("data-rule-detail", rule.name).append($cell.append($detail));
+  }
+
+  function sendRuleCommand(rule, enabled, $control) {
     const name = rule.name;
     if (state.pending.rules[name]) return;
 
-    const enabled = $input.prop("checked");
     state.pending.rules[name] = true;
-    $input.prop("disabled", true);
+    $control.prop("disabled", true);
 
     writeJSON("PUT", "/watertank/rules/" + encodeURIComponent(name), { enabled: enabled })
       .done(() => {
-        rule.isEnabled = enabled;
         toast(name + " " + (enabled ? "enabled" : "disabled") + ".");
-        renderRules();
+        // Refresh the whole dashboard so the state, counters and rule table all
+        // reflect the change immediately.
+        refreshAll(false);
       })
       .fail((xhr) => {
         toast(problemMessage(xhr, "Cannot update rule " + name), true);
@@ -763,33 +1256,21 @@ function temperaturePercent(value) {
       })
       .always(() => {
         state.pending.rules[name] = false;
-        if ($input.closest("body").length) $input.prop("disabled", false);
+        if ($control.closest("body").length) $control.prop("disabled", false);
       });
   }
 
   function initStaticControls() {
-    const $boilerButtons = $("#boiler-buttons").empty();
-    SETPOINTS.forEach((setpoint) => {
-      const $button = $("<button>", {
-        type: "button",
-        class: "setpoint-button" + (setpoint.off ? " setpoint-button--off" : ""),
-        "data-value": setpoint.value,
-        title: "Send manual request: " + setpoint.label
-      }).text(setpoint.label);
-      $button.on("click", () => setBoiler(setpoint, $button));
-      $button.appendTo($boilerButtons);
-    });
-
     const $tabs = $("#config-tabs").empty();
-    CONFIG_GROUPS.forEach((group) => {
+    STANDALONE_CONFIG_GROUPS.forEach((group) => {
       const $tab = $("<button>", {
         type: "button",
         class: "tab",
         role: "tab",
         "data-group": group.key,
         "aria-selected": "false",
-        "aria-label": group.humanLabel + (group.rule ? " — rule " + group.rule : " — display only"),
-        title: group.humanLabel + (group.rule ? " — used by rule " + group.rule : " — display only"),
+        "aria-label": group.humanLabel,
+        title: group.humanLabel + " — controller setting",
         tabindex: "-1"
       }).text(group.label);
       $tab.on("click", () => {
@@ -808,12 +1289,11 @@ function temperaturePercent(value) {
     });
     updateResetMask();
 
-    $("#heatpump-toggle").on("change", function () {
-      setHeatPump($(this).prop("checked"), $(this));
-    });
     $("#refresh-all").on("click", () => refreshAll(true));
     $("#reset-config").on("click", resetConfig);
     bindRuleTooltipHandlers();
+    renderEnergyChart();
+    bindEnergyChartHandlers();
     renderConfigTabs();
     renderConfigFields();
   }
@@ -833,7 +1313,7 @@ function temperaturePercent(value) {
 
     if (!group.rule) {
       $context.addClass("rule-context--no-rule")
-        .text("DISPLAY — display thresholds only; this group is not an automation rule.");
+        .text(group.humanLabel + " — controller setting, not an automation rule.");
       return;
     }
 
@@ -854,7 +1334,7 @@ function temperaturePercent(value) {
   }
 
   function renderConfigFields() {
-    const group = CONFIG_GROUPS.find((item) => item.key === state.configGroup) || CONFIG_GROUPS[0];
+    const group = STANDALONE_CONFIG_GROUPS.find((item) => item.key === state.configGroup) || STANDALONE_CONFIG_GROUPS[0];
     const $fields = $("#config-fields").empty();
     const hasConfig = Boolean(state.config);
 
@@ -869,66 +1349,49 @@ function temperaturePercent(value) {
       return;
     }
 
-    group.fields.forEach((field) => {
-      const key = group.key + "." + field.param;
-      const value = getPath(state.config, field.path);
-      const $input = $("<input>", {
-        type: "number",
-        min: field.min,
-        max: field.max,
-        step: 1,
-        value: finiteNumber(value) ? value : "",
-        "data-group": group.key,
-        "data-param": field.param,
-        "aria-label": group.label + ": " + field.label
-      });
-      $input.prop("disabled", Boolean(state.pending.config[key]));
-
-      const $button = $("<button>", { type: "button", class: "button" }).text("Save");
-      $button.prop("disabled", Boolean(state.pending.config[key]));
-
-      const save = () => saveConfigField(group, field, $input, $button);
-      $button.on("click", save);
-      $input.on("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          save();
-        }
-      });
-
-      const $label = $("<label>").append(
-        $("<strong>").text(field.label),
-        $("<span>").text(field.hint)
-      );
-
-      const $row = $("<div>").addClass("config-input-row").append(
-        $input,
-        $("<span>").addClass("config-unit").text(field.unit),
-        $button
-      );
-
-      $("<div>").addClass("config-field").append($label, $row).appendTo($fields);
-    });
+    group.fields.forEach((field) => configFieldNode(group, field).appendTo($fields));
 
     setFreshness($("#config-freshness"), state.configMeta);
     $("#config-meta").text(metaText("Configuration", state.configMeta));
     noteUpdate(state.configMeta);
   }
 
-  function saveConfigField(group, field, $input, $button) {
+  function saveConfigField(group, field, $control, $button) {
     const key = group.key + "." + field.param;
     if (state.pending.config[key]) return;
 
-    const raw = $input.val();
-    const value = Number(raw);
-    if (raw === "" || !Number.isInteger(value) || value < field.min || value > field.max) {
-      toast(field.label + " must be an integer between " + field.min + " and " + field.max + ".", true);
-      $input.trigger("focus");
-      return;
+    const scale = fieldScale(field);
+    let value;
+
+    if (Array.isArray(field.options)) {
+      value = Number($control.val());
+      if (!Number.isInteger(value)) {
+        toast(field.label + ": choose a value.", true);
+        return;
+      }
+    } else {
+      const raw = $control.val();
+      const display = Number(raw);
+      if (raw === "" || !Number.isFinite(display)) {
+        toast(field.label + " must be a number.", true);
+        $control.trigger("focus");
+        return;
+      }
+      if (scale === 1 && !Number.isInteger(display)) {
+        toast(field.label + " must be a whole number.", true);
+        $control.trigger("focus");
+        return;
+      }
+      value = Math.round(display * scale);
+      if (value < field.min || value > field.max) {
+        toast(field.label + " must be between " + field.min / scale + " and " + field.max / scale + ".", true);
+        $control.trigger("focus");
+        return;
+      }
     }
 
     state.pending.config[key] = true;
-    $input.prop("disabled", true);
+    $control.prop("disabled", true);
     $button.prop("disabled", true);
 
     writeJSON("PUT", "/watertank/config", {
@@ -939,14 +1402,15 @@ function temperaturePercent(value) {
       .done(() => {
         setPath(state.config, field.path, value);
         toast(field.label + " saved.");
-        renderConfigFields();
+        // Re-pull the whole dashboard so every dependent view stays in sync.
+        refreshAll(false);
       })
       .fail((xhr) => {
         toast(problemMessage(xhr, "Cannot save " + field.label), true);
       })
       .always(() => {
         state.pending.config[key] = false;
-        if ($input.closest("body").length) $input.prop("disabled", false);
+        if ($control.closest("body").length) $control.prop("disabled", false);
         if ($button.closest("body").length) $button.prop("disabled", false);
       });
   }
@@ -960,58 +1424,7 @@ function temperaturePercent(value) {
     $("#reset-mask-preview").text("mask " + hex);
     $("#reset-config").prop("disabled", state.pending.reset || mask === 0);
   }
-function setBoiler(setpoint, $button) {
-    if (state.pending.boiler) return;
-    state.pending.boiler = true;
-    $("#boiler-buttons .setpoint-button").prop("disabled", true);
-    $button.attr("aria-busy", "true");
-
-    writeJSON("PUT", "/watertank/boiler", { setpoint: setpoint.name })
-      .done(() => {
-        // outputTemperature is a live, ramped value returned by the controller.
-        // Never mirror the requested setpoint into it locally.
-        toast("Manual boiler request sent: " + setpoint.label + ". Output will ramp toward it.");
-        window.setTimeout(loadStatus, 1200);
-      })
-      .fail((xhr) => {
-        toast(problemMessage(xhr, "Cannot change the boiler setpoint"), true);
-      })
-      .always(() => {
-        state.pending.boiler = false;
-        $("#boiler-buttons .setpoint-button").prop("disabled", false);
-        $button.removeAttr("aria-busy");
-      });
-  }
-
-  function setHeatPump(on, $input) {
-    if (state.pending.heatpump) return;
-    state.pending.heatpump = true;
-    $input.prop("disabled", true);
-
-    writeJSON("PUT", "/watertank/heatpump", { on: on })
-      .done(() => {
-        state.heatPumpCommand = { value: on, until: Date.now() + 15000 };
-        if (state.status && state.status.heatPump) {
-          state.status.heatPump.relayOn = on;
-        }
-        toast("Heat pump " + (on ? "enabled" : "disabled") + ".");
-        // The backend masks stale stream data right after the command. Give the
-        // UI a moment before refreshing, otherwise the switch can briefly show
-        // the previous relay state from the stream cache.
-        window.setTimeout(loadStatus, 1500);
-      })
-      .fail((xhr) => {
-        state.heatPumpCommand = null;
-        toast(problemMessage(xhr, "Cannot change the heat pump"), true);
-      })
-      .always(() => {
-        state.pending.heatpump = false;
-        if (state.status) renderHeatPumpState(state.status);
-        else $input.prop("disabled", true);
-      });
-  }
-
-  function resetConfig() {
+function resetConfig() {
     if (state.pending.reset) return;
     let mask = 0;
     $("#reset-mask-list input:checked").each(function () {
@@ -1047,6 +1460,7 @@ function handleReadFailure(xhr, resource) {
       if (resource === "rules") renderRules();
       if (resource === "config") renderConfigFields();
       if (resource === "energy") renderEnergy();
+      if (resource === "energy history") renderEnergyChart();
       if (!state.status && !state.rules && !state.config && !state.energy) markWaiting();
 
       // The adapter may still be warming up; retry the missing resource sooner
@@ -1055,6 +1469,7 @@ function handleReadFailure(xhr, resource) {
       if (resource === "rules" && !state.rules) window.setTimeout(loadRules, 3000);
       if (resource === "config" && !state.config) window.setTimeout(loadConfig, 3000);
       if (resource === "energy" && !state.energy) window.setTimeout(loadEnergy, 3000);
+      if (resource === "energy history" && !state.energyHistory.length) window.setTimeout(loadEnergyHistory, 3000);
       return;
     }
     markOnline();
@@ -1062,7 +1477,7 @@ function handleReadFailure(xhr, resource) {
   }
 
   function loadStatus() {
-    getJSON("/watertank/status")
+    return getJSON("/watertank/status")
       .done((data) => {
         state.status = data;
         state.statusMeta = data.meta || null;
@@ -1074,7 +1489,7 @@ function handleReadFailure(xhr, resource) {
   }
 
   function loadEnergy() {
-    getJSON("/energy/current")
+    return getJSON("/energy/current")
       .done((data) => {
         state.energy = data;
         renderEnergy();
@@ -1084,8 +1499,25 @@ function handleReadFailure(xhr, resource) {
       .fail((xhr) => handleReadFailure(xhr, "energy"));
   }
 
+  function loadEnergyHistory() {
+    return getJSON("/energy/history")
+      .done((data) => {
+        const capacity = finiteNumber(data.capacity) && data.capacity > 0 ? Math.floor(data.capacity) : ENERGY_HISTORY_LIMIT;
+        state.energyHistoryCapacity = capacity;
+        state.energyHistory = normalizeEnergyHistory(data.points, capacity);
+        energyChartHover = null;
+        renderEnergyChart();
+        markOnline();
+      })
+      .fail((xhr) => handleReadFailure(xhr, "energy history"));
+  }
+
+  // Rules are read on demand (not streamed): WATER_TANK_RULE_STATE is pulled on
+  // the first page load, from the topbar Refresh, and again after any rule or
+  // rule-config command - never on a background interval.
   function loadRules() {
-    getJSON("/watertank/rules")
+    $("#rules-spinner").prop("hidden", false);
+    return getJSON("/watertank/rules")
       .done((data) => {
         state.rules = Array.isArray(data.rules) ? data.rules : [];
         state.rulesMeta = data.meta || null;
@@ -1093,11 +1525,13 @@ function handleReadFailure(xhr, resource) {
         noteUpdate(data.meta);
         markOnline();
       })
-      .fail((xhr) => handleReadFailure(xhr, "rules"));
+      .fail((xhr) => handleReadFailure(xhr, "rules"))
+      .always(() => $("#rules-spinner").prop("hidden", true));
   }
 
   function loadConfig() {
-    getJSON("/watertank/config")
+    $("#config-spinner").prop("hidden", false);
+    return getJSON("/watertank/config")
       .done((data) => {
         state.config = data;
         state.configMeta = data.meta || null;
@@ -1105,7 +1539,8 @@ function handleReadFailure(xhr, resource) {
         noteUpdate(data.meta);
         markOnline();
       })
-      .fail((xhr) => handleReadFailure(xhr, "config"));
+      .fail((xhr) => handleReadFailure(xhr, "config"))
+      .always(() => $("#config-spinner").prop("hidden", true));
   }
 
   function loadHealth() {
@@ -1123,14 +1558,18 @@ function handleReadFailure(xhr, resource) {
       .fail(() => $("#version").text("version unknown"));
   }
 
+  // Refreshes every view. The topbar button stays disabled with a spinner until
+  // all in-flight requests settle (on-demand rules/config reads can take a few
+  // seconds because the adapter staggers subscription start times).
   function refreshAll(manual) {
-    const $button = $("#refresh-all").prop("disabled", true);
     if (manual) toast("Refreshing data…");
-    loadStatus();
-    loadEnergy();
-    loadRules();
-    loadConfig();
-    window.setTimeout(() => $button.prop("disabled", false), 900);
+    const $button = $("#refresh-all").prop("disabled", true);
+    $("#refresh-spinner").prop("hidden", false);
+    $.when(loadStatus(), loadEnergy(), loadEnergyHistory(), loadRules(), loadConfig())
+      .always(() => {
+        $button.prop("disabled", false);
+        $("#refresh-spinner").prop("hidden", true);
+      });
   }
 
   function startPolling() {
@@ -1142,8 +1581,8 @@ function handleReadFailure(xhr, resource) {
     }, POLL_STATUS_MS);
     window.setInterval(() => {
       if (document.hidden) return;
-      loadRules();
       loadConfig();
+      loadEnergyHistory();
     }, POLL_SLOW_MS);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshAll(false);

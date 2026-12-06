@@ -67,7 +67,7 @@ func Load() (GoWaterConfig, error) {
 		GRPC: GRPCConfig{
 			Host:           l.string("GOWATER_GRPC_HOST", "localhost"),
 			Port:           l.integer("GOWATER_GRPC_PORT", 9090),
-			RequestTimeout: l.duration("GOWATER_GRPC_TIMEOUT", 10*time.Second),
+			RequestTimeout: l.duration("GOWATER_GRPC_TIMEOUT", 30*time.Second),
 			ReadRetry: RetryConfig{
 				MaxAttempts:    l.integer("GOWATER_GRPC_READ_RETRY_MAX_ATTEMPTS", 0),
 				InitialBackoff: l.duration("GOWATER_GRPC_READ_RETRY_INITIAL", time.Second),

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
 	grpcclient "github.com/gregj77/GoWater/internal/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // FieldError describes one invalid request field. The API layer maps these to
@@ -60,6 +63,22 @@ func classifyUpstreamWrite(err error) error {
 		return fmt.Errorf("%w: %v", ErrUpstreamUnavailable, err)
 	case errors.Is(err, grpcclient.ErrWriteRejected):
 		return fmt.Errorf("%w: %v", ErrUpstreamRejected, err)
+	default:
+		return fmt.Errorf("%w: %v", ErrUpstreamFailed, err)
+	}
+}
+
+// classifyUpstreamRead maps a failed adapter read onto the same HTTP-facing
+// sentinel errors used by the write path, so reads and writes share one mapping.
+func classifyUpstreamRead(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded:
+		return fmt.Errorf("%w: %v", ErrUpstreamTimeout, err)
+	case status.Code(err) == codes.Unavailable:
+		return fmt.Errorf("%w: %v", ErrUpstreamUnavailable, err)
 	default:
 		return fmt.Errorf("%w: %v", ErrUpstreamFailed, err)
 	}

@@ -26,17 +26,19 @@ type TankReader interface {
 	ConfigUpdatedAt() time.Time
 	GetEnergy() int32
 	EnergyUpdatedAt() time.Time
+	GetEnergyHistory() []models.EnergySample
+	EnergyHistoryCapacity() int
 }
 
 // TankWriter is the command-side view consumed by HTTP handlers. Validation
-// and cache coherence are implemented in service.TankCommander.
+// and cache coherence are implemented in service.TankCommander. RefreshRules is
+// the on-demand read behind GET /watertank/rules (rules are not streamed).
 type TankWriter interface {
-	SetBoiler(ctx context.Context, setpoint string) error
-	SetHeatPump(ctx context.Context, on bool) error
 	SetRuleEnabled(ctx context.Context, name string, enabled bool) error
 	WriteConfig(ctx context.Context, group, param string, value int32) error
 	ResetConfig(ctx context.Context, mask int32) error
 	NotifyEnergy(ctx context.Context, watts int32) error
+	RefreshRules(ctx context.Context) ([]models.RuleStatus, error)
 }
 
 type Handler struct {
@@ -79,16 +81,25 @@ type rulesResponse struct {
 	Meta  Meta                `json:"meta"`
 }
 
+// Rules reads WATER_TANK_RULE_STATE on demand (rules are not streamed) and
+// returns the per-rule lifecycle snapshot with freshness metadata.
 func (h *Handler) Rules(w http.ResponseWriter, r *http.Request) {
-	updatedAt := h.tank.RulesUpdatedAt()
-	if updatedAt.IsZero() {
-		writeProblem(w, http.StatusServiceUnavailable, "Rules unavailable", "Water tank rules are not available yet.")
+	if !h.writerReady(w) {
 		return
 	}
 
+	rules, err := h.writer.RefreshRules(r.Context())
+	if err != nil {
+		writeCommandError(w, r, err)
+		return
+	}
+	if rules == nil {
+		rules = []models.RuleStatus{}
+	}
+
 	writeJSON(w, http.StatusOK, rulesResponse{
-		Rules: h.tank.GetRules(),
-		Meta:  h.meta(updatedAt, h.intervals.Rules),
+		Rules: rules,
+		Meta:  h.meta(h.now(), h.intervals.Rules),
 	})
 }
 
@@ -128,48 +139,32 @@ func (h *Handler) Energy(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type boilerCommandRequest struct {
-	Setpoint string `json:"setpoint" validate:"required,boilersetpoint"`
+type energyHistoryResponse struct {
+	Points   []models.EnergySample `json:"points"`
+	Capacity int                   `json:"capacity"`
+	Meta     Meta                  `json:"meta"`
 }
 
-func (h *Handler) SetBoiler(w http.ResponseWriter, r *http.Request) {
-	if !h.writerReady(w) {
+// EnergyHistory returns the buffered meter readings, oldest first. Points carry
+// the sample time, so the client can plot the real gaps; watts is negative for
+// production (export) and positive for import.
+func (h *Handler) EnergyHistory(w http.ResponseWriter, r *http.Request) {
+	updatedAt := h.tank.EnergyUpdatedAt()
+	if updatedAt.IsZero() {
+		writeProblem(w, http.StatusServiceUnavailable, "Energy unavailable", "Current energy balance is not available yet.")
 		return
 	}
-	var request boilerCommandRequest
-	if !decodeJSON(w, r, &request) {
-		return
-	}
-	if !validateRequest(w, &request) {
-		return
-	}
-	if err := h.writer.SetBoiler(r.Context(), request.Setpoint); err != nil {
-		writeCommandError(w, r, err)
-		return
-	}
-	writeNoContent(w)
-}
 
-type heatPumpCommandRequest struct {
-	On *bool `json:"on" validate:"required"`
-}
+	points := h.tank.GetEnergyHistory()
+	if points == nil {
+		points = []models.EnergySample{}
+	}
 
-func (h *Handler) SetHeatPump(w http.ResponseWriter, r *http.Request) {
-	if !h.writerReady(w) {
-		return
-	}
-	var request heatPumpCommandRequest
-	if !decodeJSON(w, r, &request) {
-		return
-	}
-	if !validateRequest(w, &request) {
-		return
-	}
-	if err := h.writer.SetHeatPump(r.Context(), *request.On); err != nil {
-		writeCommandError(w, r, err)
-		return
-	}
-	writeNoContent(w)
+	writeJSON(w, http.StatusOK, energyHistoryResponse{
+		Points:   points,
+		Capacity: h.tank.EnergyHistoryCapacity(),
+		Meta:     h.meta(updatedAt, h.intervals.Energy),
+	})
 }
 
 type ruleCommandRequest struct {

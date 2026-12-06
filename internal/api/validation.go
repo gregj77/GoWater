@@ -22,7 +22,6 @@ func newRequestValidator() *validator.Validate {
 		return name
 	})
 	_ = v.RegisterValidation("notblank", validateNotBlank)
-	_ = v.RegisterValidation("boilersetpoint", validateBoilerSetpoint)
 	_ = v.RegisterValidation("configgroup", validateConfigGroup)
 	return v
 }
@@ -39,14 +38,6 @@ func validateNotBlank(field validator.FieldLevel) bool {
 		return strings.TrimSpace(value.String()) != ""
 	}
 	return true
-}
-
-func validateBoilerSetpoint(field validator.FieldLevel) bool {
-	if field.Field().String() == "" {
-		return true // required reports empty
-	}
-	_, ok := models.LookupBoilerSetpoint(field.Field().String())
-	return ok
 }
 
 func validateConfigGroup(field validator.FieldLevel) bool {
@@ -92,8 +83,6 @@ func validationMessage(fieldError validator.FieldError) string {
 		return "is required"
 	case "notblank":
 		return "must not be blank"
-	case "boilersetpoint":
-		return "must be one of: " + strings.Join(models.BoilerSetpointNames(), ", ")
 	case "configgroup":
 		return "must be a known configuration group"
 	case "min":

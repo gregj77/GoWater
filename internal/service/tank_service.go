@@ -18,23 +18,17 @@ type TankService struct {
 	rules           []models.RuleStatus
 	config          models.WaterTankConfig
 	energy          int32
+	energyHistory   *energyHistory
 	statusUpdatedAt time.Time
 	rulesUpdatedAt  time.Time
 	configUpdatedAt time.Time
 	energyUpdatedAt time.Time
-
-	// heatPumpOverride masks an in-flight/stale status read right after a
-	// successful command. It expires quickly; the next status stream is the
-	// source of truth again.
-	heatPumpOverride      bool
-	heatPumpOverrideUntil time.Time
 }
 
 // NewTankService starts consuming the reader channels and returns the cache.
 func NewTankService(reader *StatusReader) *TankService {
-	ts := &TankService{reader: reader}
+	ts := &TankService{reader: reader, energyHistory: newEnergyHistory(EnergyHistoryCapacity)}
 	go ts.consumeStatus()
-	go ts.consumeRules()
 	go ts.consumeConfig()
 	go ts.consumeEnergy()
 	return ts
@@ -43,34 +37,10 @@ func NewTankService(reader *StatusReader) *TankService {
 func (ts *TankService) consumeStatus() {
 	for status := range ts.reader.Status {
 		ts.mu.Lock()
-		ts.applyHeatPumpOverlayLocked(&status)
 		ts.status = status
 		ts.statusUpdatedAt = time.Now()
 		ts.mu.Unlock()
 		metrics.ObserveStatus(status)
-	}
-}
-
-func (ts *TankService) applyHeatPumpOverlayLocked(status *models.WaterTankStatus) {
-	if ts.heatPumpOverrideUntil.IsZero() || !time.Now().Before(ts.heatPumpOverrideUntil) {
-		ts.heatPumpOverrideUntil = time.Time{}
-		return
-	}
-	if status.HeatPump.RelayOn == ts.heatPumpOverride {
-		// The stream confirmed the command; release the overlay early.
-		ts.heatPumpOverrideUntil = time.Time{}
-		return
-	}
-	status.HeatPump.RelayOn = ts.heatPumpOverride
-}
-
-func (ts *TankService) consumeRules() {
-	for rules := range ts.reader.Rules {
-		ts.mu.Lock()
-		ts.rules = rules
-		ts.rulesUpdatedAt = time.Now()
-		ts.mu.Unlock()
-		metrics.ObserveRules(rules)
 	}
 }
 
@@ -85,9 +55,11 @@ func (ts *TankService) consumeConfig() {
 
 func (ts *TankService) consumeEnergy() {
 	for watts := range ts.reader.Energy {
+		now := time.Now()
 		ts.mu.Lock()
 		ts.energy = watts
-		ts.energyUpdatedAt = time.Now()
+		ts.energyUpdatedAt = now
+		ts.energyHistory.add(now, watts)
 		ts.mu.Unlock()
 		metrics.ObserveEnergy(watts)
 	}
@@ -97,11 +69,7 @@ func (ts *TankService) consumeEnergy() {
 func (ts *TankService) GetStatus() models.WaterTankStatus {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
-	status := ts.status
-	if !ts.heatPumpOverrideUntil.IsZero() && time.Now().Before(ts.heatPumpOverrideUntil) {
-		status.HeatPump.RelayOn = ts.heatPumpOverride
-	}
-	return status
+	return ts.status
 }
 
 func (ts *TankService) StatusUpdatedAt() time.Time {
@@ -157,12 +125,18 @@ func (ts *TankService) EnergyUpdatedAt() time.Time {
 	return ts.energyUpdatedAt
 }
 
-func (ts *TankService) applyHeatPumpRelay(on bool) {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	ts.status.HeatPump.RelayOn = on
-	ts.heatPumpOverride = on
-	ts.heatPumpOverrideUntil = time.Now().Add(10 * time.Second)
+// GetEnergyHistory returns the buffered meter readings, oldest first. Each
+// sample keeps its own timestamp, so a client can plot the real gaps instead of
+// inventing evenly spaced points.
+func (ts *TankService) GetEnergyHistory() []models.EnergySample {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.energyHistory.snapshot()
+}
+
+// EnergyHistoryCapacity returns how many readings the history keeps.
+func (ts *TankService) EnergyHistoryCapacity() int {
+	return ts.energyHistory.capacity()
 }
 
 func (ts *TankService) applyRuleEnabled(expectedUpdatedAt time.Time, name string, enabled bool) {
@@ -178,9 +152,56 @@ func (ts *TankService) applyRuleEnabled(expectedUpdatedAt time.Time, name string
 		}
 		if canonical == name {
 			ts.rules[i].IsEnabled = enabled
+			if !enabled {
+				ts.rules[i].IsActive = false
+			}
 			return
 		}
 	}
+}
+
+// applyRuleStarted marks a one-shot rule active immediately after a successful
+// trigger. The next rules refresh/stream replaces this optimistic state.
+func (ts *TankService) applyRuleStarted(name string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	for i := range ts.rules {
+		canonical := ts.rules[i].Name
+		if spec, ok := models.LookupRule(canonical); ok {
+			canonical = spec.Name
+		}
+		if canonical == name {
+			ts.rules[i].IsEnabled = true
+			ts.rules[i].IsActive = true
+			return
+		}
+	}
+}
+
+func (ts *TankService) applyRuleStopped(name string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	for i := range ts.rules {
+		canonical := ts.rules[i].Name
+		if spec, ok := models.LookupRule(canonical); ok {
+			canonical = spec.Name
+		}
+		if canonical == name {
+			ts.rules[i].IsEnabled = false
+			ts.rules[i].IsActive = false
+			return
+		}
+	}
+}
+
+// replaceRules installs a fresh rules snapshot read on demand.
+func (ts *TankService) replaceRules(rules []models.RuleStatus, updatedAt time.Time) {
+	copy := append([]models.RuleStatus(nil), rules...)
+	ts.mu.Lock()
+	ts.rules = copy
+	ts.rulesUpdatedAt = updatedAt
+	ts.mu.Unlock()
+	metrics.ObserveRules(copy)
 }
 
 func (ts *TankService) applyConfigParam(expectedUpdatedAt time.Time, spec models.ConfigParamSpec, value int32) {

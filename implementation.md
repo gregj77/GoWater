@@ -21,7 +21,7 @@ Rozbudowa istniejącej aplikacji GoWater o:
 
 | Funkcja | Stan |
 | :--- | :--- |
-| Odczyt statusu zbiornika (`WATER_TANK_COMBINED_STATUS`) | ✅ |
+| Odczyt statusu zbiornika (`WATER_TANK_STATUS`) | ✅ |
 | Odczyt bilansu energii (`CURRENT_POWER`) | ✅ |
 | Przekazywanie bilansu energii do ESP32 (`NOTIFY_WATER_TANK_WITH_ENERGY_BALANCE`) | ✅ |
 | REST API odczytu i zapisu (`/api/v1`) | ✅ |
@@ -107,30 +107,34 @@ gRPCModbusAdapter ────────────────────�
 
 | # | Metoda | Ścieżka | Źródło (gRPC stream) | Interwał |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `GET` | `/api/v1/watertank/status` | `WATER_TANK_COMBINED_STATUS` | 60 s |
-| 2 | `GET` | `/api/v1/watertank/rules` | `ACTIVE_RULES` + `ENABLED_RULES` scalone po `id` | 10 min |
-| 3 | `GET` | `/api/v1/watertank/config` | 5× config read (strumień) | 10 min |
+| 1 | `GET` | `/api/v1/watertank/status` | `WATER_TANK_STATUS` | 60 s |
+| 2 | `GET` | `/api/v1/watertank/rules` | `WATER_TANK_RULE_STATE` (odczyt na żądanie) | on demand |
+| 3 | `GET` | `/api/v1/watertank/config` | 7× config read (strumień) | 10 min |
 | 4 | `GET` | `/api/v1/energy/current` | `CURRENT_POWER` | 45 s |
+| 5 | `GET` | `/api/v1/energy/history` | `CURRENT_POWER` (bufor pierścieniowy 512 próbek w pamięci) | 45 s |
 
-**Format `/api/v1/watertank/rules`** – jedna scalona lista (agregacja po `id`):
+**Format `/api/v1/watertank/rules`** – jedna lista z `WATER_TANK_RULE_STATE` (running + enabled + stan cyklu życia, odczyt na żądanie):
 
 ```json
 {
   "rules": [
-    {"id": 1,     "name": "MIN_TEMPERATURE",       "isActive": true,  "isEnabled": true},
-    {"id": 2,     "name": "HIGH_PRODUCTION_YIELD",  "isActive": false, "isEnabled": true},
-    {"id": 4,     "name": "HOT_WATER_BOOST",        "isActive": false, "isEnabled": false},
-    {"id": 8,     "name": "LEGIONELLA",             "isActive": false, "isEnabled": false},
-    {"id": 16,    "name": "LOW_TEMPERATURE_BOOST",  "isActive": true,  "isEnabled": true},
-    {"id": 16384, "name": "HEAT_PUMP_CONTROL",      "isActive": true,  "isEnabled": true},
-    {"id": 32768, "name": "BOILER_CONTROL",         "isActive": true,  "isEnabled": true}
-  ]
+    {"id": 1,  "name": "MIN_TEMPERATURE",       "isActive": true,  "isEnabled": true,  "state": "RUNNING"},
+    {"id": 2,  "name": "HIGH_PRODUCTION_YIELD",  "isActive": false, "isEnabled": true,  "state": "IDLE"},
+    {"id": 4,  "name": "HOT_WATER_BOOST",        "isActive": false, "isEnabled": false, "state": "DISABLED"},
+    {"id": 8,  "name": "LEGIONELLA",             "isActive": false, "isEnabled": false, "state": "DISABLED"},
+    {"id": 16, "name": "LOW_TEMPERATURE_BOOST",  "isActive": true,  "isEnabled": true,  "state": "RUNNING"},
+    {"id": 32, "name": "HEAT_PUMP_CONTROL",      "isActive": true,  "isEnabled": true,  "state": "RUNNING"},
+    {"id": 64, "name": "BOILER_CONTROL",         "isActive": true,  "isEnabled": true,  "state": "RUNNING"}
+  ],
+  "meta": { "updatedAt": "2026-12-06T18:00:00Z", "ageSeconds": 0, "freshness": "fresh" }
 }
 ```
 
-- `isActive` pochodzi z `ACTIVE_RULES` (rejestr 3),
-- `isEnabled` pochodzi z `ENABLED_RULES` (rejestr 6),
-- scalanie po polu `id`.
+- `isActive` = bit w masce running (`runningRulesMask`, rejestr 6),
+- `isEnabled` = bit w masce enabled (`enabledRulesMask`, rejestr 7),
+- `state` = stan cyklu życia reguły z `WATER_TANK_RULE_STATE` (`RUNNING`/`IDLE`/`COMPLETED`/`TRIPPED`/`DISABLED`),
+- `id` to bit reguły (`bit5` = HeatPumpControl = `32`, `bit6` = BoilerControl = `64`),
+- reguły **nie są strumieniowane**: `GET /rules` wykonuje jednorazowy odczyt `WATER_TANK_RULE_STATE` (adapter pytany tylko na żądanie / przyciskiem Refresh w UI).
 
 ### 3.2 Endpointy sterowania (POST/PUT)
 
@@ -141,24 +145,26 @@ zwraca `success`). Sukces: `204 No Content`. Błędy: RFC 9457
 
 | # | Metoda | Ścieżka | Body | Efekt |
 | :--- | :--- | :--- | :--- | :--- |
-| 5 | `PUT` | `/api/v1/watertank/boiler` | `{"setpoint": "REQUEST_55_CELSIUS"}` | Wysyła manualny request temperatury; output rampuje |
-| 6 | `PUT` | `/api/v1/watertank/heatpump` | `{"on": true}` | Włącza/wyłącza pompę ciepła |
-| 7 | `PUT` | `/api/v1/watertank/rules/{name}` | `{"enabled": true}` | Włącza/wyłącza jedną regułę (maska liczona z cache) |
-| 8 | `PUT` | `/api/v1/watertank/config` | `{"group": "minTemp", "param": "target", "value": 55}` | Zapisuje parametr |
-| 9 | `POST` | `/api/v1/watertank/config/reset` | `{"mask": 65535}` | Resetuje konfigurację |
-| 10 | `POST` | `/api/v1/energy/balance` | `{"watts": -700}` | Wysyła bilans energii |
+| 5 | `PUT` | `/api/v1/watertank/rules/{name}` | `{"enabled": true}` | Włącza/wyłącza jedną regułę; dla reguł one-shot `enabled:true` dodatkowo wysyła `TRIGGER_WATER_TANK_RULES` (maska liczona z cache) |
+| 6 | `PUT` | `/api/v1/watertank/config` | `{"group": "minTemp", "param": "target", "value": 55}` | Zapisuje parametr |
+| 7 | `POST` | `/api/v1/watertank/config/reset` | `{"mask": 65535}` | Resetuje konfigurację |
+| 8 | `POST` | `/api/v1/energy/balance` | `{"watts": -700}` | Wysyła bilans energii |
 
 Uwagi:
 - `Name` reguły jest case-insensitive (np. `legionella` → `LEGIONELLA`).
+- Dla `HOT_WATER_BOOST` i `LEGIONELLA` (one-shot, `bit2`/`bit3`) `{"enabled":true}`
+  wysyła najpierw `UPDATE_WATER_TANK_RULES` (polityka), a potem
+  `TRIGGER_WATER_TANK_RULES` z maską zawierającą **tylko tę regułę** – powtórzenie
+  samej maski nie restartuje reguły, bo `Completed`/`Idle` zostaje zatrzaśnięte
+  (`CMD_SET_RULES_MASK` nie rusza reguły, która jest już w stanie docelowym).
+  `{"enabled":false}` usuwa bit z polityki i wyłącza regułę; UI używa przycisków
+  Run/Stop zamiast checkboxa.
 - `PUT /rules/{name}` wymaga wypełnionego cache reguł; przy braku cache → `503`.
 - Po sukcesie cache jest aktualizowany optymalistycznie (bez zmiany znacznika
   świeżości); jeśli w międzyczasie strumień odświeży dane, świeższy odczyt
   wygrywa i optymistyczna wartość jest odrzucana.
 - `ResetConfig` uruchamia w tle pełny odczyt configu, żeby nie czekać do
   następnego interwału strumienia.
-- Po `PUT /heatpump` cache dostaje krótki overlay (10 s), który chroni stan
-  przekaźnika przed spóźnionym odczytem strumienia; kolejny odczyt jest
-  źródłem prawdy.
 - Nieznana trasa → `404`, zła metoda → `405`; oba jako `application/problem+json`.
 
 ### 3.3 Infrastruktura (już istnieje)
@@ -168,14 +174,23 @@ Uwagi:
 | 11 | `GET` | `/health` | Health check |
 | 12 | `GET` | `/metrics` | Prometheus |
 
-### 3.4 Dostępne wartości setpointów kotła
+### 3.4 Boiler i pompa ciepła (tylko odczyt)
 
-`REQUEST_25_CELSIUS`, `REQUEST_35_CELSIUS`, `REQUEST_45_CELSIUS`,
-`REQUEST_55_CELSIUS`, `REQUEST_65_CELSIUS`, `REQUEST_75_CELSIUS`, `SWITCH_OFF`.
+`WATER_TANK_STATUS` (rejestry 0-5) niesie pełny stan aktuatorów:
 
-`PUT /boiler` wysyła manualny request keyed by requester `100`; `SWITCH_OFF`
-usuwa tylko ten request. `status.boiler.outputTemperature` to live output
-kontrolera (ramp 0.2 °C/s), a nie echo ostatniej komendy.
+- `status.boiler.setpoint` — zagregowany request do pieca (najwyższa z aktywnych
+  temperatur żądań, `90` = brak requestu),
+- `status.boiler.givenToBoiler` — temperatura, którą kontroler (emulowany NTC,
+  MCP41010) aktualnie podaje do pieca gazowego; `90` = idle/OFF. Wartość rampuje
+  w stronę targetu (0.2 °C/s) i wraca do 90 po anulowaniu requestu,
+- `status.heatPump.relayOn` — stan przekaźnika pompy ciepła,
+- `status.heatPump.requestCount` — liczba reguł requestujących pompę,
+- `status.heatingProgress` — postęp grzania 0-100%, `-1` gdy ostatni cykl kończył
+  się bezpiecznym stopem.
+
+GoWater nie wystawia manualnego `PUT /boiler` ani `PUT /heatpump` — aktuatorem
+sterują reguły (`BOILER_CONTROL` = `1<<6`, `HEAT_PUMP_CONTROL` = `1<<5`) i reguły
+requestujące temperaturę.
 
 ### 3.5 Dostępne nazwy reguł (dla PUT /rules/{name})
 
@@ -194,19 +209,28 @@ kontrolera (ramp 0.2 °C/s), a nie echo ostatniej komendy.
 | `lowTempBoost` | `trigger`, `target` | `lowTempBoostTrigger`, `lowTempBoostTarget` | 0–90 |
 | `display` | `topColdMedium`, `topMediumHigh`, `bottomColdMedium`, `bottomMediumHigh` | `displayTopColdMedium`, ... | 0–90 |
 | `boiler` | `sensorTimeoutMin`, `efficiencyTimeoutMin` | `boilerSensorTimeout`, `boilerEfficiencyTimeout` | 0–255 |
+| `hotWaterBoost` | `target` | `hotWaterBoostTarget` | 0–90 |
+| `system` | `topSensorOffset`, `bottomSensorOffset` | `systemTopSensorOffset`, `systemBottomSensorOffset` | -32768–32767 |
+| `system` | `logLevel` | `systemLogLevel` | 0–6 |
 
 Walidacja zakresów jest w Go (`models.ConfigParamSpec`), a nie w UI/adapterze.
 
 W UI zakładki konfiguracji są nazwane regułami: `minTemp` → `MIN_TEMPERATURE`,
-`highProd` → `HIGH_PRODUCTION_YIELD`, `lowTempBoost` → `LOW_TEMPERATURE_BOOST`,
-`boiler` → `BOILER_CONTROL`; `display` → `DISPLAY` (bez reguły automatyki).
+`highProd` → `HIGH_PRODUCTION_YIELD`, `hotWaterBoost` → `HOT_WATER_BOOST`,
+`lowTempBoost` → `LOW_TEMPERATURE_BOOST`, `boiler` → `BOILER_CONTROL`;
+`display` → `DISPLAY` i `system` → `SYSTEM` (grupy bez reguły automatyki).
 Tooltip reguły pokazuje bieżące wartości parametrów z cache configu.
 
 ### 3.7 Maska resetu konfiguracji (dla POST /config/reset)
 
-Bity zgodne z ID reguł: `bit0` = MinTemp, `bit1` = HighProd, `bit2` = HotWaterBoost,
-`bit3` = Legionella, `bit4` = LowTempBoost, `bit5` = Display, `bit15` = BoilerControl.
-`0xFFFF` = reset wszystkiego.
+Bity grup configu (`CMD_CLEAR_CONFIG`, `communication_interface.md` §4.7):
+`bit0` = MinTemp, `bit1` = HighProd, `bit2` = HotWaterBoost, `bit4` = LowTempBoost,
+`bit6` = BoilerControl. `0x0057` = wszystkie dostępne grupy.
+
+`Legionella` nie ma grupy configu (bit `3` nie istnieje), a grupa systemowa
+(`bit16`, obejmująca `DISPLAY` 328-331 i `SYSTEM` 332-334) jest nieosiągalna:
+adapter wysyła 16-bitową maskę (`WriteClearConfigRuleArgs`), więc bit 16 nie
+dociera do kontrolera.
 
 ### 3.8 Endpointy harmonogramu (scheduler)
 
@@ -229,8 +253,8 @@ Bity zgodne z ID reguł: `bit0` = MinTemp, `bit1` = HighProd, `bit2` = HotWaterB
     "timezone": "Europe/Warsaw"
   },
   "action": {
-    "type": "set_boiler",
-    "payload": {"setpoint": "REQUEST_65_CELSIUS"}
+    "type": "set_rules",
+    "payload": {"rules": ["MIN_TEMPERATURE", "BOILER_CONTROL"]}
   },
   "enabled": true
 }
@@ -247,8 +271,6 @@ Bity zgodne z ID reguł: `bit0` = MinTemp, `bit1` = HighProd, `bit2` = HotWaterB
 
 | `action.type` | `payload` | Odpowiada endpointowi |
 | :--- | :--- | :--- |
-| `set_boiler` | `{"setpoint": "REQUEST_65_CELSIUS"}` | `PUT /api/v1/watertank/boiler` |
-| `toggle_heatpump` | `{"on": true}` | `PUT /api/v1/watertank/heatpump` |
 | `set_rules` | `{"rules": ["MIN_TEMPERATURE", ...]}` | `PUT /api/v1/watertank/rules/{name}` (per rule) |
 | `write_config` | `{"group": "minTemp", "param": "target", "value": 55}` | `PUT /api/v1/watertank/config` |
 | `reset_config` | `{"mask": 65535}` | `POST /api/v1/watertank/config/reset` |
@@ -281,24 +303,29 @@ Daje m.in.: `go_goroutines`, `go_memstats_*`, `process_cpu_seconds_total`,
 | `watertank_top_temperature_celsius` | — | rejestr 0 (`status.top.temperature`) | Temperatura górna zbiornika |
 | `watertank_bottom_temperature_celsius` | — | rejestr 1 (`status.bottom.temperature`) | Temperatura dolna zbiornika |
 | `watertank_heat_pump_relay_on` | — | rejestr 2 (`status.heatPump.relayOn`) | Stan przekaźnika pompy ciepła (`0`/`1`) |
-| `watertank_requested_temperature_celsius` | — | rejestr 2 (`status.boiler.outputTemperature`) | Temperatura zadana pieca gazowego (analogowe wyjście MCP41010); `90` = OFF |
-| `watertank_rule_active` | `rule_id`, `rule_name` | `ACTIVE_RULES` (rejestr 3) | Czy reguła jest aktywna (`0`/`1`) |
-| `watertank_rule_enabled` | `rule_id`, `rule_name` | `ENABLED_RULES` (rejestr 6) | Czy reguła jest włączona (`0`/`1`) |
+| `watertank_heat_pump_request_count` | — | rejestr 5 (`status.heatPump.requestCount`) | Liczba reguł requestujących pompę ciepła |
+| `watertank_boiler_setpoint_celsius` | — | rejestr 3 high byte (`status.boiler.setpoint`) | Zagregowany setpoint pieca gazowego; `90` = brak requestu |
+| `watertank_boiler_given_temperature_celsius` | — | rejestr 3 low byte (`status.boiler.givenToBoiler`) | Temperatura NTC podawana do pieca (live output MCP41010); `90` = idle/OFF |
+| `watertank_heating_progress_percent` | — | rejestr 4 (`status.heatingProgress`) | Postęp grzania `0`-`100` (%); `-1` = bezpieczny stop |
+| `watertank_rule_active` | `rule_id`, `rule_name` | `WATER_TANK_RULE_STATE` (runningRulesMask, rejestr 6) | Czy reguła jest aktywna (`0`/`1`) |
+| `watertank_rule_enabled` | `rule_id`, `rule_name` | `WATER_TANK_RULE_STATE` (enabledRulesMask, rejestr 7) | Czy reguła jest włączona (`0`/`1`) |
 
-**Uwaga:** `watertank_requested_temperature_celsius` pochodzi z rejestru 2
-(`BOILER_CONTROL_REGISTER`). MCP41010 emuluje czujnik NTC, więc wartość ta
-reprezentuje temperaturę, którą ESP32 aktualnie wystawia na potencjometrze
-(setpoint pieca gazowego, z uwzględnieniem rampingu `BoilerControlRule`). Nie jest to
-fizycznie zmierzona temperatura wyjściowa.
+**Uwaga:** `watertank_boiler_setpoint_celsius` i
+`watertank_boiler_given_temperature_celsius` pochodzą z rejestru 3
+(`WATER_TANK_STATUS`, high/low byte). MCP41010 emuluje czujnik NTC, więc
+`givenToBoiler` reprezentuje temperaturę, którą ESP32 aktualnie wystawia na
+potencjometrze (live output pieca gazowego, z uwzględnieniem rampingu
+`BoilerControlRule`); `setpoint` to najwyższe z żądań. `heatPump.requestCount`
+i `heatingProgress` pochodzą z rejestrów 5 i 4.
 
-**Kontrakt docelowy:** adapter powinien zwracać `boiler.outputTemperature`
-(analogowa temperatura dla pieca gazowego; `90` = OFF) oraz
-`heatPump.relayOn` (stan przekaźnika pompy ciepła), bez `boiler.isRelayOn`.
-GoWater nie utrzymuje fallbacku dla starego kształtu.
+**Kontrakt:** `WATER_TANK_STATUS` zwraca `boiler.{setpoint, givenToBoiler}`,
+`heatPump.{relayOn, requestCount}` oraz `heatingProgress` (bez
+`boiler.outputTemperature` z poprzedniej wersji API). GoWater nie utrzymuje
+fallbacku dla starego kształtu.
 
 Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 - temperatury/boiler – co ~60 s,
-- reguły – co 10 min.
+- reguły – przy każdym odczycie na żądanie (`GET /rules`).
 
 ---
 
@@ -306,9 +333,9 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 
 | Plik | Zmiana |
 | :--- | :--- |
-| `models/watertank.go` | Nowy model `RuleStatus` z `isActive` + `isEnabled`; `WaterTankStatus` bez pola `rules`; model `WaterTankConfig` |
-| `devices_status_reader.go` | Subskrypcja `ACTIVE_RULES` + `ENABLED_RULES` (10 min); publikacja do `TankService` |
-| `water_tank_controller.go` | Bez większych zmian (forwarduje bilans energii) |
+| `models/watertank.go` | Model `RuleStatus` (`isActive` + `isEnabled` + `state`); dekoder `RuleStateResponse` (`WATER_TANK_RULE_STATE`); `WaterTankStatus` bez pola `rules`; model `WaterTankConfig` |
+| `devices_status_reader.go` | Subskrypcja `WATER_TANK_STATUS` (60 s) + grupy config; reguły **nie są strumieniowane** (odczyt `WATER_TANK_RULE_STATE` na żądanie w `TankCommander.RefreshRules`) |
+| `water_tank_controller.go` | Forwarduje bilans energii z tickerem (interwał = energy): przy ciszy wysyła neutralne `0 W` przez 5 kolejnych interwałów, potem przestaje; każdy odczyt resetuje licznik |
 | `cmd/server/main.go` | Integracja: `grpc.Client`, `TankService`, REST router, rejestracja metryk |
 | `Dockerfile` | Build Go (UI jest embedowane przez `embed.FS`, bez etapu Node) |
 
@@ -316,7 +343,7 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 
 | Plik | Zawartość |
 | :--- | :--- |
-| `internal/grpc/client.go` | Wrapper nad SDK: `GetCombinedStatus`, `GetRules`, `GetConfig`, `SetBoiler`, `SetHeatPump`, `SetRules`, `WriteConfig`, `ResetConfig`, `NotifyEnergy` |
+| `internal/grpc/client.go` | Wrapper nad SDK: `GetStatus`, `GetEnergy`, `GetRules`, `GetConfig`, `SetRules`, `TriggerRules`, `CancelRules`, `WriteConfig`, `ResetConfig`, `NotifyEnergy` |
 | `internal/service/tank_service.go` | Cache stanu (mutex) + logika biznesowa; aktualizacja metryk |
 | `internal/metrics/metrics.go` | Definicje i rejestracja gauge'ów + standardowych kolektorów |
 | `internal/db/db.go` | Połączenie MySQL (sqlx), connection pool, ping health |
@@ -350,17 +377,15 @@ Metryki domenowe aktualizowane są przy każdym odświeżeniu cache:
 
 | Komponent | Funkcjonalność |
 | :--- | :--- |
-| **Dashboard** | Wizualny widok zbiornika: temp góra/dół, diody statusu, temperatura zadana kotła, przekaźnik HP. Gradient wypełnienia łączy kolory obu czujników, a markery pokazują obie temperatury. Auto-odświeżanie statusu co 12 s, reguł/configu co 60 s. Przy `offline` wszystkie karty są odbarwione i przygaszone. |
-| **BoilerControl** | Manualny request temperatury kotła (25/35/45/55/65/75 °C / OFF). Przyciski są komendami i nie podświetlają się na podstawie live outputu; `outputTemperature` jest pokazywane osobno jako wartość rampująca. |
-| **HeatPumpControl** | Toggle switch ON/OFF pompy ciepła. |
-| **RulesManager** | Tabela reguł z przełącznikami (enable/disable) + kolumna statusu (active). Ikona `i` przy każdej regule otwiera tooltip z opisem, stanem domyślnym, warunkami aktywacji/wyłączenia oraz bieżącymi wartościami configu. |
-| **ConfigEditor** | Zakładki nazwane regułami (`MIN_TEMPERATURE`, `HIGH_PRODUCTION_YIELD`, …), kontekst `Used by rule …` z ikoną `i`, pola formularza i walidacja. `DISPLAY` jest oznaczone jako grupa bez reguły automatyki. |
-| **EnergyMeter** | Aktualna moc z licznika (W), kolor zależny od importu/eksportu. |
-| **ScheduleEditor** | Formularz dodawania/edycji harmonogramu: tryb cykliczny (cron) lub jednorazowy, wybór akcji (boiler/HP/reguły/config), lista zapisanych harmonogramów z przełącznikiem enabled/disabled. |
+| **Dashboard** | Wizualny widok zbiornika: temp góra/dół, diody statusu, live boiler output, przekaźnik HP. Gradient wypełnienia łączy kolory obu czujników, a markery pokazują obie temperatury. Auto-odświeżanie statusu co 12 s, reguł/configu co 60 s. Przy `offline` wszystkie karty są odbarwione i przygaszone. |
+| **RulesManager** | Tabela reguł: checkbox enable/disable dla **wszystkich** reguł (także `one-shot`, które mają tylko etykietę `one-shot`), kolumna stanu (`Running`/`Idle`/`Completed`/`Tripped`/`Disabled`) z `WATER_TANK_RULE_STATE`. Reguły ładują się przy pierwszym wejściu, po kliknięciu górnego **Refresh** oraz po zmianie reguły/configu (bez auto-pollingu); pod licznikiem `x/y enabled` widnieje znacznik czasu ostatniego odświeżenia. Ikona `i` otwiera tooltip reguły, a **ikona koła zębatego** rozwija wiersz z parametrami (edycja inline, przycisk `Save`). |
+| **ControllerSettings** | Zwijana karta **Controller settings** (`<details>`, domyślnie schowana) dla grup bez reguły automatyki: **Local display thresholds** (`DISPLAY`) i **Sensor calibration & diagnostics** (`SYSTEM`), + panel resetu. Parametry przypisane do reguł edytuje się bezpośrednio w tabeli reguł (ikona koła zębatego). |
+| **EnergyMeter** | Aktualna moc z licznika (W) + wskaźnik liniowy: pasek **zawsze startuje od lewej krawędzi**, a jego **koniec** pokazuje bilans na skali `−8000 W (lewa krawędź) … 0 W (środek, niebieski znacznik) … +11000 W (prawa krawędź)` — **import wydłuża pasek, produkcja skraca**. Część od lewej do środka jest **zielona**, nadwyżka importu przechodzi gradientem w **czerwony**, a podział zielony/czerwony zawsze wypada dokładnie na znaczniku zera. Wartość `0` jest neutralna (niebieska liczba, badge `idle`). Pod wartością wykres historii na `<canvas>`: oś X to rzeczywiste czasy próbek (`at` z `/energy/history`), oś Y w watach — **ujemne = produkcja (eksport, zielone), dodatnie = import (czerwone)**, linia zera zawsze w zakresie. Bufor trzyma ostatnie **512** punktów (`capacity` z API), nowszy odczyt z `/energy/current` jest dorysowywany od razu, a tooltip po najechaniu pokazuje czas, wartość i kierunek. |
+| **ScheduleEditor** | Formularz dodawania/edycji harmonogramu: tryb cykliczny (cron) lub jednorazowy, wybór akcji (reguły/config), lista zapisanych harmonogramów z przełącznikiem enabled/disabled. |
 
-> Faza C dostarcza Dashboard, BoilerControl, HeatPumpControl, RulesManager,
-> ConfigEditor i EnergyMeter w jednym widoku (`ui/index.html`). ScheduleEditor
-> dochodzi w Fazie D razem z API harmonogramu.
+> Faza C dostarcza Dashboard, RulesManager, ConfigEditor i EnergyMeter w jednym
+> widoku (`ui/index.html`). ScheduleEditor dochodzi w Fazie D razem z API
+> harmonogramu.
 
 - `offline` (brak połączenia z GoWater) nadpisuje badge świeżości na `offline`
   i odbarwia wszystkie karty; wiek danych jest liczony lokalnie co sekundę,
@@ -384,7 +409,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     cron_expr    VARCHAR(100),                      -- "0 14 * * 5"
     run_at       DATETIME,                          -- dla once: "2026-06-15 11:00:00"
     timezone     VARCHAR(50) DEFAULT 'Europe/Warsaw',
-    action_type  VARCHAR(50) NOT NULL,              -- set_boiler | toggle_heatpump | ...
+    action_type  VARCHAR(50) NOT NULL,              -- set_rules | write_config | reset_config
     payload      JSON NOT NULL,                     -- parametry akcji
     enabled      TINYINT(1) DEFAULT 1,
     last_run_at  DATETIME,
@@ -413,7 +438,7 @@ CREATE TABLE IF NOT EXISTS schedules (
                            │
                            ▼
 ┌─ scheduler.Executor ──────────────────────────────────────┐
-│ grpc.Client.SetBoiler / ToggleHeatPump / SetRules / ...   │
+│ grpc.Client.SetRules / TriggerRules / ResetConfig / NotifyEnergy │
 └───────────────────────────────────────────────────────────┘
                            │
                            ▼
@@ -452,19 +477,23 @@ CREATE TABLE IF NOT EXISTS schedules (
 
 ## 10. Uwagi i ograniczenia
 
-- **Adapter nie jest modyfikowany.** Rejestry 4 (boiler progress) i 5 (heat pump
-  requests) nie są obecnie wystawiane przez `gRPCModbusAdapter`; świadomie
-  pomijamy je w tym zakresie.
+- **Adapter nie jest modyfikowany.** Rejestry 24-27 (`configOverrideMask`, status
+  zapisu, ostatnie odrzucone polecenie) nie są wystawiane przez
+  `gRPCModbusAdapter`; `success` w `CommandResponse` oznacza tylko, że ramka
+  została zapisana i odbita, a nie że kontroler przyjął wartość.
+- **Postęp grzania i liczba żądań pompy** (`heatingProgress`,
+  `heatPump.requestCount`) są dostępne w `WATER_TANK_STATUS`.
 - **Harmonogram w MySQL.** Połączenie konfigurowane DSN-em (szczegóły połączenia
   do ustalenia). Scheduler odpytuje bazę co 60 s (ticker) i wykonuje dojrzałe
   wpisy; tryb `once` po wykonaniu ustawia `enabled = 0`.
-- **Reguły scalane po `id`** z dwóch niezależnych źródeł (`ACTIVE_RULES`,
-  `ENABLED_RULES`), subskrybowanych co 10 min.
+- **Reguły** czytane jedną ramką na żądanie (`WATER_TANK_RULE_STATE`: running +
+  enabled masks oraz stan cyklu życia, rejestry 6-23); brak stałej subskrypcji –
+  UI pobiera stan przyciskiem Refresh.
 - **Konfiguracja** (`GET /api/v1/watertank/config`) jest cache'owana ze strumienia
   (5 grup, domyślnie co 10 min); `POST /config/reset` odświeża cache w tle.
 - **UI** serwowane z tego samego procesu Go (`embed.FS`, bez build stepu) →
   prostszy deployment, jeden kontener Dockera.
-- **Setpoint kotła** (`watertank_requested_temperature_celsius`) czytany z
-  rejestru 2 – to live output kontrolera, nie echo komendy. Wartość rampuje
-  w stronę targetu (0.2 °C/s) i wraca do 90 °C po anulowaniu requestu.
-  Dlatego UI nie podświetla przycisków setpointu na podstawie tej wartości.
+- **Boiler output** (`watertank_boiler_given_temperature_celsius`) czytany z
+  rejestru 3 (low byte, `boiler.givenToBoiler`) – to live output kontrolera, nie
+  echo komendy. Wartość rampuje w stronę targetu (0.2 °C/s) i wraca do 90 °C po
+  anulowaniu requestu. GoWater nie wystawia manualnego sterowania boilerem.

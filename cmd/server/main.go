@@ -69,10 +69,13 @@ func main() {
 
 	tankService := service.NewTankService(rdr)
 
-	tankClient := grpcclient.New(client, grpcclient.WithWriteRetry(cfg.GRPC.WriteRetry))
+	tankClient := grpcclient.New(client,
+		grpcclient.WithWriteRetry(cfg.GRPC.WriteRetry),
+		grpcclient.WithRequestTimeout(cfg.GRPC.RequestTimeout),
+	)
 	commander := service.NewTankCommander(tankClient, tankService)
 
-	controller := service.NewWaterTankController(client, rdr.PowerBalance)
+	controller := service.NewWaterTankController(client, rdr.PowerBalance, cfg.Intervals.Energy)
 	controller.Init(ctx)
 
 	metrics.Register()

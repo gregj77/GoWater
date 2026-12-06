@@ -1,11 +1,12 @@
 package models
 
-// WaterTankStatus is the WATER_TANK_COMBINED_STATUS response model.
+// WaterTankStatus is the WATER_TANK_STATUS response model (input registers 0..5).
 type WaterTankStatus struct {
-	Top      SensorStatus   `json:"top"`
-	Bottom   SensorStatus   `json:"bottom"`
-	Boiler   BoilerOutput   `json:"boiler"`
-	HeatPump HeatPumpStatus `json:"heatPump"`
+	Top             SensorStatus   `json:"top"`
+	Bottom          SensorStatus   `json:"bottom"`
+	HeatPump        HeatPumpStatus `json:"heatPump"`
+	Boiler          BoilerStatus   `json:"boiler"`
+	HeatingProgress int            `json:"heatingProgress"`
 }
 
 type SensorStatus struct {
@@ -13,65 +14,91 @@ type SensorStatus struct {
 	Status      string  `json:"status"`
 }
 
-// BoilerOutput is the analog gas boiler temperature (90 = OFF).
-type BoilerOutput struct {
-	OutputTemperature float64 `json:"outputTemperature"`
-}
-
-// HeatPumpStatus is the heat pump relay state.
+// HeatPumpStatus is the heat pump relay state (input register 2) plus the
+// number of rules that currently request the pump (input register 5).
 type HeatPumpStatus struct {
-	RelayOn bool `json:"relayOn"`
+	RelayOn      bool `json:"relayOn"`
+	RequestCount int  `json:"requestCount"`
 }
 
-// RuleStatus jest pojedynczą regułą zwróconą przez WATER_TANK_ACTIVE_RULES
-// (isActive) lub WATER_TANK_ENABLED_RULES (isEnabled).
-//
-// Pola nieobecne w danej odpowiedzi trafiają jako zero-value; scalanie obu
-// źródeł robi OR, dlatego null z adaptera jest bezpieczne.
+// BoilerStatus is the gas boiler state decoded from input register 3. Setpoint is
+// the aggregated request - the hottest of all active boiler requests, where 90
+// means "no request". GivenToBoiler is the temperature the emulated NTC sensor
+// currently feeds to the boiler (90 = idle/off).
+type BoilerStatus struct {
+	Setpoint      int `json:"setpoint"`
+	GivenToBoiler int `json:"givenToBoiler"`
+}
+
+// RuleStateValue is the per-rule lifecycle state reported by
+// WATER_TANK_RULE_STATE (one input register per rule). It answers "why" a rule
+// is not running: DISABLED (excluded from the policy), IDLE (enabled but idle),
+// RUNNING, COMPLETED (one-shot finished) or TRIPPED (safety stop).
+type RuleStateValue string
+
+const (
+	RuleStateDisabled  RuleStateValue = "DISABLED"
+	RuleStateIdle      RuleStateValue = "IDLE"
+	RuleStateRunning   RuleStateValue = "RUNNING"
+	RuleStateCompleted RuleStateValue = "COMPLETED"
+	RuleStateTripped   RuleStateValue = "TRIPPED"
+	RuleStateUnknown   RuleStateValue = "UNKNOWN"
+)
+
+// RuleStatus is one entry exposed by GoWater's /watertank/rules endpoint. It is
+// derived from a single WATER_TANK_RULE_STATE read (input registers 6..23): the
+// two aggregate masks give IsActive (running mask) and IsEnabled (enabled mask),
+// while State carries the lifecycle. ID is the rule bit (see RuleSpec).
 type RuleStatus struct {
-	ID        int    `json:"id"`
-	Name      string `json:"name"`
-	IsActive  bool   `json:"isActive"`
-	IsEnabled bool   `json:"isEnabled"`
+	ID        int            `json:"id"`
+	Name      string         `json:"name"`
+	IsActive  bool           `json:"isActive"`
+	IsEnabled bool           `json:"isEnabled"`
+	State     RuleStateValue `json:"state"`
 }
 
-// MergeRules scala ACTIVE_RULES i ENABLED_RULES po id (kolejność: aktywne,
-// potem reguły występujące tylko w ENABLED_RULES).
-func MergeRules(active, enabled []RuleStatus) []RuleStatus {
-	merged := make([]RuleStatus, 0, len(active)+len(enabled))
-	index := make(map[int]int, len(active))
-
-	for _, rule := range active {
-		if _, ok := index[rule.ID]; ok {
-			continue
-		}
-		index[rule.ID] = len(merged)
-		merged = append(merged, rule)
-	}
-
-	for _, rule := range enabled {
-		if i, ok := index[rule.ID]; ok {
-			merged[i].IsEnabled = merged[i].IsEnabled || rule.IsEnabled
-			if merged[i].Name == "" {
-				merged[i].Name = rule.Name
-			}
-			continue
-		}
-		index[rule.ID] = len(merged)
-		merged = append(merged, rule)
-	}
-
-	return merged
+// RuleStateResponse is the raw WATER_TANK_RULE_STATE payload: the running and
+// enabled policy masks plus the per-rule lifecycle state.
+type RuleStateResponse struct {
+	RunningRulesMask int            `json:"runningRulesMask"`
+	EnabledRulesMask int            `json:"enabledRulesMask"`
+	RuleStates       []RawRuleState `json:"ruleStates"`
 }
 
-// WaterTankConfig jest zagregowanym modelem konfiguracji z 5 grup odczytu.
-// Klucze JSON odpowiadają realnym odpowiedziom adaptera (Faza R).
+// RawRuleState is a single ruleStates[] entry - only id/name/state; the masks
+// live once at the top level.
+type RawRuleState struct {
+	ID    int            `json:"id"`
+	Name  string         `json:"name"`
+	State RuleStateValue `json:"state"`
+}
+
+// Rules flattens the raw response into one RuleStatus per rule, deriving
+// isActive/isEnabled from the aggregate masks (ID is the rule bit).
+func (r RuleStateResponse) Rules() []RuleStatus {
+	rules := make([]RuleStatus, 0, len(r.RuleStates))
+	for _, state := range r.RuleStates {
+		rules = append(rules, RuleStatus{
+			ID:        state.ID,
+			Name:      state.Name,
+			IsActive:  r.RunningRulesMask&state.ID != 0,
+			IsEnabled: r.EnabledRulesMask&state.ID != 0,
+			State:     state.State,
+		})
+	}
+	return rules
+}
+
+// WaterTankConfig jest zagregowanym modelem konfiguracji z 7 grup odczytu.
+// Klucze JSON odpowiadają realnym odpowiedziom adaptera.
 type WaterTankConfig struct {
-	MinTemp      MinTempConfig      `json:"minTemp"`
-	HighProd     HighProdConfig     `json:"highProd"`
-	LowTempBoost LowTempBoostConfig `json:"lowTempBoost"`
-	Display      DisplayConfig      `json:"display"`
-	Boiler       BoilerConfig       `json:"boiler"`
+	MinTemp       MinTempConfig       `json:"minTemp"`
+	HighProd      HighProdConfig      `json:"highProd"`
+	HotWaterBoost HotWaterBoostConfig `json:"hotWaterBoost"`
+	LowTempBoost  LowTempBoostConfig  `json:"lowTempBoost"`
+	Display       DisplayConfig       `json:"display"`
+	Boiler        BoilerConfig        `json:"boiler"`
+	System        SystemConfig        `json:"system"`
 }
 
 type MinTempConfig struct {
@@ -93,6 +120,12 @@ type LowTempBoostConfig struct {
 	Target  int32 `json:"target"`
 }
 
+// HotWaterBoostConfig is the fixed-target hot water boost setpoint
+// (holding register 216).
+type HotWaterBoostConfig struct {
+	Target int32 `json:"target"`
+}
+
 type DisplayConfig struct {
 	Top    DisplayZoneConfig `json:"top"`
 	Bottom DisplayZoneConfig `json:"bottom"`
@@ -106,4 +139,13 @@ type DisplayZoneConfig struct {
 type BoilerConfig struct {
 	SensorTimeoutMin     int32 `json:"sensorTimeoutMin"`
 	EfficiencyTimeoutMin int32 `json:"efficiencyTimeoutMin"`
+}
+
+// SystemConfig is the controller system/calibration group (holding registers
+// 332..334): sensor calibration offsets in 0.1 C (signed) and the ArduinoLog
+// verbosity of the debug console (0..6).
+type SystemConfig struct {
+	TopSensorOffset    int32 `json:"topSensorOffset"`
+	BottomSensorOffset int32 `json:"bottomSensorOffset"`
+	LogLevel           int32 `json:"logLevel"`
 }

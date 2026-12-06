@@ -23,7 +23,7 @@ const (
 	deviceWaterTank = "WaterTank"
 	deviceMainMeter = "MainMeter"
 
-	defaultRequestTimeout = 10 * time.Second
+	defaultRequestTimeout = 30 * time.Second
 )
 
 var (
@@ -46,6 +46,18 @@ func WithWriteRetry(retry config.RetryConfig) Option {
 	}
 }
 
+// WithRequestTimeout overrides the per-call deadline used when the caller's
+// context carries none. The adapter staggers subscription start times
+// (introduceInitialDelay), so on-demand reads can legitimately take several
+// seconds before the first datum arrives.
+func WithRequestTimeout(timeout time.Duration) Option {
+	return func(c *client) {
+		if timeout > 0 {
+			c.requestTimeout = timeout
+		}
+	}
+}
+
 // Client to zestaw operacji na adapterze potrzebnych aplikacji.
 type Client interface {
 	GetStatus(ctx context.Context) (*models.WaterTankStatus, error)
@@ -53,29 +65,34 @@ type Client interface {
 	GetRules(ctx context.Context) ([]models.RuleStatus, error)
 	GetConfig(ctx context.Context) (*models.WaterTankConfig, error)
 
-	SetBoiler(ctx context.Context, setpoint string) error
-	SetHeatPump(ctx context.Context, on bool) error
 	SetRules(ctx context.Context, rules []string) error
+	TriggerRules(ctx context.Context, rules []string) error
+	CancelRules(ctx context.Context, rules []string) error
 	WriteConfig(ctx context.Context, paramName string, value int32) error
 	ResetConfig(ctx context.Context, mask int32) error
 	NotifyEnergy(ctx context.Context, watts int32) error
 }
 
 type client struct {
-	modbus     rs485.ModbusDeviceServiceClient
-	writeRetry config.RetryConfig
+	modbus         rs485.ModbusDeviceServiceClient
+	writeRetry     config.RetryConfig
+	requestTimeout time.Duration
 }
 
 // New tworzy wrapper na wygenerowanym kliencie SDK.
 func New(modbus rs485.ModbusDeviceServiceClient, opts ...Option) Client {
 	c := &client{
-		modbus:     modbus,
-		writeRetry: defaultWriteRetry(),
+		modbus:         modbus,
+		writeRetry:     defaultWriteRetry(),
+		requestTimeout: defaultRequestTimeout,
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	c.writeRetry = normalizeWriteRetry(c.writeRetry)
+	if c.requestTimeout <= 0 {
+		c.requestTimeout = defaultRequestTimeout
+	}
 	return c
 }
 
@@ -105,14 +122,14 @@ func normalizeWriteRetry(retry config.RetryConfig) config.RetryConfig {
 }
 
 func (c *client) GetStatus(ctx context.Context) (*models.WaterTankStatus, error) {
-	raw, err := c.readOnce(ctx, deviceWaterTank, rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS)
+	raw, err := c.readOnce(ctx, deviceWaterTank, rs485.DeviceFunction_WATER_TANK_STATUS)
 	if err != nil {
 		return nil, err
 	}
 
 	var status models.WaterTankStatus
 	if err := json.Unmarshal([]byte(raw), &status); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS, err)
+		return nil, fmt.Errorf("decode %s: %w", rs485.DeviceFunction_WATER_TANK_STATUS, err)
 	}
 	return &status, nil
 }
@@ -130,25 +147,20 @@ func (c *client) GetEnergy(ctx context.Context) (int32, error) {
 	return int32(value), nil
 }
 
+// GetRules reads WATER_TANK_RULE_STATE: a single frame (input registers 6..23)
+// carrying the running and enabled policy masks plus the per-rule lifecycle
+// state. It flattens the response into one RuleStatus per rule.
 func (c *client) GetRules(ctx context.Context) ([]models.RuleStatus, error) {
-	activeRaw, err := c.readOnce(ctx, deviceWaterTank, rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES)
-	if err != nil {
-		return nil, err
-	}
-	enabledRaw, err := c.readOnce(ctx, deviceWaterTank, rs485.DeviceFunction_WATER_TANK_ENABLED_RULES)
+	raw, err := c.readOnce(ctx, deviceWaterTank, rs485.DeviceFunction_WATER_TANK_RULE_STATE)
 	if err != nil {
 		return nil, err
 	}
 
-	var active, enabled []models.RuleStatus
-	if err := json.Unmarshal([]byte(activeRaw), &active); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES, err)
+	var response models.RuleStateResponse
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", rs485.DeviceFunction_WATER_TANK_RULE_STATE, err)
 	}
-	if err := json.Unmarshal([]byte(enabledRaw), &enabled); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", rs485.DeviceFunction_WATER_TANK_ENABLED_RULES, err)
-	}
-
-	return models.MergeRules(active, enabled), nil
+	return response.Rules(), nil
 }
 
 func (c *client) GetConfig(ctx context.Context) (*models.WaterTankConfig, error) {
@@ -160,9 +172,11 @@ func (c *client) GetConfig(ctx context.Context) (*models.WaterTankConfig, error)
 	}{
 		{rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG, &config.MinTemp},
 		{rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG, &config.HighProd},
+		{rs485.DeviceFunction_WATER_TANK_HOT_WATER_BOOST_CFG, &config.HotWaterBoost},
 		{rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG, &config.LowTempBoost},
 		{rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG, &config.Display},
 		{rs485.DeviceFunction_WATER_TANK_BOILER_CFG, &config.Boiler},
+		{rs485.DeviceFunction_WATER_TANK_SYSTEM_CFG, &config.System},
 	}
 
 	for _, group := range groups {
@@ -178,31 +192,33 @@ func (c *client) GetConfig(ctx context.Context) (*models.WaterTankConfig, error)
 	return &config, nil
 }
 
-func (c *client) SetBoiler(ctx context.Context, setpoint string) error {
-	value, ok := rs485.BoilerSetpoint_value[setpoint]
-	if !ok {
-		return fmt.Errorf("unknown boiler setpoint %q", setpoint)
-	}
-
-	return c.write(ctx, &rs485.Command{
-		DeviceName: deviceWaterTank,
-		Command:    rs485.DeviceCommand_CONTROL_WATER_TEMPERATURE,
-		Payload:    &rs485.Command_BoilerSetpoint{BoilerSetpoint: rs485.BoilerSetpoint(value)},
-	})
-}
-
-func (c *client) SetHeatPump(ctx context.Context, on bool) error {
-	return c.write(ctx, &rs485.Command{
-		DeviceName: deviceWaterTank,
-		Command:    rs485.DeviceCommand_HEAT_PUMP_OVERRIDE,
-		Payload:    &rs485.Command_BoolPayload{BoolPayload: on},
-	})
-}
-
 func (c *client) SetRules(ctx context.Context, rules []string) error {
 	return c.write(ctx, &rs485.Command{
 		DeviceName: deviceWaterTank,
 		Command:    rs485.DeviceCommand_UPDATE_WATER_TANK_RULES,
+		Payload:    &rs485.Command_Items{Items: &rs485.StringList{Item: rules}},
+	})
+}
+
+// TriggerRules starts the given rules now (CMD_TRIGGER_RULE, enabling them if
+// needed). This is the only way to re-run a one-shot rule: re-sending the
+// enabled mask leaves an already-enabled rule completely untouched, so a rule
+// that completed or was cancelled stays latched off. Keep the mask to the rules
+// you actually mean - a trigger containing an aggregator bit re-enables it.
+func (c *client) TriggerRules(ctx context.Context, rules []string) error {
+	return c.write(ctx, &rs485.Command{
+		DeviceName: deviceWaterTank,
+		Command:    rs485.DeviceCommand_TRIGGER_WATER_TANK_RULES,
+		Payload:    &rs485.Command_Items{Items: &rs485.StringList{Item: rules}},
+	})
+}
+
+// CancelRules stops the given rules but keeps them enabled (CMD_CANCEL_RULE):
+// the rule goes Idle and the enabled bit stays set.
+func (c *client) CancelRules(ctx context.Context, rules []string) error {
+	return c.write(ctx, &rs485.Command{
+		DeviceName: deviceWaterTank,
+		Command:    rs485.DeviceCommand_CANCEL_WATER_TANK_RULES,
 		Payload:    &rs485.Command_Items{Items: &rs485.StringList{Item: rules}},
 	})
 }
@@ -237,7 +253,7 @@ func (c *client) NotifyEnergy(ctx context.Context, watts int32) error {
 // readOnce wykonuje jednorazowy odczyt (readIntervalInSeconds=0) i zwraca
 // surową wartość pierwszej odpowiedzi o żądanej funkcji.
 func (c *client) readOnce(ctx context.Context, device string, function rs485.DeviceFunction) (string, error) {
-	ctx, cancel := withDefaultTimeout(ctx)
+	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
 	query := &rs485.Query{Request: []*rs485.DeviceRequest{{
@@ -267,7 +283,7 @@ func (c *client) readOnce(ctx context.Context, device string, function rs485.Dev
 }
 
 func (c *client) write(ctx context.Context, command *rs485.Command) error {
-	ctx, cancel := withDefaultTimeout(ctx)
+	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
 	var lastErr error
@@ -329,9 +345,9 @@ func nextWriteBackoff(current time.Duration, retry config.RetryConfig) time.Dura
 	return next
 }
 
-func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+func (c *client) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if _, ok := ctx.Deadline(); ok {
 		return ctx, func() {}
 	}
-	return context.WithTimeout(ctx, defaultRequestTimeout)
+	return context.WithTimeout(ctx, c.requestTimeout)
 }

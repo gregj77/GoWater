@@ -22,7 +22,7 @@ func TestRouterReturnsProblemForNotFound(t *testing.T) {
 }
 
 func TestRouterReturnsProblemForMethodNotAllowed(t *testing.T) {
-	recorder := performJSON(commandRouter(&fakeWriter{}), http.MethodDelete, "/api/v1/watertank/boiler", "")
+	recorder := performJSON(commandRouter(&fakeWriter{}), http.MethodDelete, "/api/v1/watertank/rules/LEGIONELLA", "")
 	if recorder.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", recorder.Code)
 	}

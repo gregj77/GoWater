@@ -101,30 +101,32 @@ func newTestClientWithOptions(t *testing.T, responses map[rs485.DeviceFunction]s
 const statusJSON = `{
   "top": {"temperature": 21.3, "status": "LOW"},
   "bottom": {"temperature": 21.3, "status": "LOW"},
-  "boiler": {"outputTemperature": 90.0},
-  "heatPump": {"relayOn": true}
+  "heatPump": {"relayOn": true, "requestCount": 2},
+  "boiler": {"setpoint": 90, "givenToBoiler": 55},
+  "heatingProgress": 42
 }`
 
-const activeRulesJSON = `[
-  {"id": 1, "name": "MIN_TEMPERATURE", "isActive": true, "isEnabled": null},
-  {"id": 4, "name": "HOT_WATER_BOOST", "isActive": false, "isEnabled": null}
-]`
-
-const enabledRulesJSON = `[
-  {"id": 1, "name": "MIN_TEMPERATURE", "isActive": null, "isEnabled": true},
-  {"id": 4, "name": "HOT_WATER_BOOST", "isActive": null, "isEnabled": false},
-  {"id": 8, "name": "LEGIONELLA", "isActive": null, "isEnabled": true}
-]`
+const ruleStateJSON = `{
+  "runningRulesMask": 51,
+  "enabledRulesMask": 115,
+  "ruleStates": [
+    {"id": 1, "name": "MIN_TEMPERATURE", "state": "RUNNING"},
+    {"id": 4, "name": "HOT_WATER_BOOST", "state": "COMPLETED"},
+    {"id": 64, "name": "BOILER_CONTROL", "state": "RUNNING"}
+  ]
+}`
 
 const minTempJSON = `{"trigger": 35, "target": 45}`
 const highProdJSON = `{"maxTankTemp": 58, "minRunTime": 30, "confirmationTime": 5, "watchdogTimeout": 3, "pvThreshold": -700, "importLimit": 1000}`
 const lowTempJSON = `{"trigger": 30, "target": 36}`
 const displayJSON = `{"top": {"coldMedium": 35, "mediumHigh": 55}, "bottom": {"coldMedium": 25, "mediumHigh": 35}}`
 const boilerJSON = `{"sensorTimeoutMin": 15, "efficiencyTimeoutMin": 30}`
+const hotWaterBoostJSON = `{"target": 65}`
+const systemJSON = `{"topSensorOffset": 5, "bottomSensorOffset": -3, "logLevel": 4}`
 
 func TestGetStatus(t *testing.T) {
 	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
-		rs485.DeviceFunction_WATER_TANK_COMBINED_STATUS: statusJSON,
+		rs485.DeviceFunction_WATER_TANK_STATUS: statusJSON,
 	})
 
 	status, err := client.GetStatus(context.Background())
@@ -137,8 +139,14 @@ func TestGetStatus(t *testing.T) {
 	if status.Bottom.Temperature != 21.3 || status.Bottom.Status != "LOW" {
 		t.Errorf("bottom = %+v", status.Bottom)
 	}
-	if status.Boiler.OutputTemperature != 90.0 || !status.HeatPump.RelayOn {
+	if status.Boiler.Setpoint != 90 || status.Boiler.GivenToBoiler != 55 {
 		t.Errorf("boiler = %+v", status.Boiler)
+	}
+	if !status.HeatPump.RelayOn || status.HeatPump.RequestCount != 2 {
+		t.Errorf("heat pump = %+v", status.HeatPump)
+	}
+	if status.HeatingProgress != 42 {
+		t.Errorf("heating progress = %d, want 42", status.HeatingProgress)
 	}
 }
 
@@ -156,10 +164,9 @@ func TestGetEnergy(t *testing.T) {
 	}
 }
 
-func TestGetRulesMergesActiveAndEnabled(t *testing.T) {
+func TestGetRules(t *testing.T) {
 	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
-		rs485.DeviceFunction_WATER_TANK_ACTIVE_RULES:  activeRulesJSON,
-		rs485.DeviceFunction_WATER_TANK_ENABLED_RULES: enabledRulesJSON,
+		rs485.DeviceFunction_WATER_TANK_RULE_STATE: ruleStateJSON,
 	})
 
 	rules, err := client.GetRules(context.Background())
@@ -170,24 +177,26 @@ func TestGetRulesMergesActiveAndEnabled(t *testing.T) {
 		t.Fatalf("len(rules) = %d, want 3", len(rules))
 	}
 
-	if rule := findRule(rules, 1); rule == nil || !rule.IsActive || !rule.IsEnabled {
+	if rule := findRule(rules, 1); rule == nil || !rule.IsActive || !rule.IsEnabled || rule.State != models.RuleStateRunning {
 		t.Errorf("rule 1 = %+v", rule)
 	}
-	if rule := findRule(rules, 4); rule == nil || rule.IsActive || rule.IsEnabled {
+	if rule := findRule(rules, 4); rule == nil || rule.IsActive || rule.IsEnabled || rule.State != models.RuleStateCompleted {
 		t.Errorf("rule 4 = %+v", rule)
 	}
-	if rule := findRule(rules, 8); rule == nil || rule.IsActive || !rule.IsEnabled || rule.Name != "LEGIONELLA" {
-		t.Errorf("rule 8 = %+v", rule)
+	if rule := findRule(rules, 64); rule == nil || rule.IsActive || !rule.IsEnabled || rule.Name != "BOILER_CONTROL" || rule.State != models.RuleStateRunning {
+		t.Errorf("rule 64 = %+v", rule)
 	}
 }
 
 func TestGetConfig(t *testing.T) {
 	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
-		rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG:       minTempJSON,
-		rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG:      highProdJSON,
-		rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG: lowTempJSON,
-		rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG:        displayJSON,
-		rs485.DeviceFunction_WATER_TANK_BOILER_CFG:         boilerJSON,
+		rs485.DeviceFunction_WATER_TANK_MIN_TEMP_CFG:        minTempJSON,
+		rs485.DeviceFunction_WATER_TANK_HIGH_PROD_CFG:       highProdJSON,
+		rs485.DeviceFunction_WATER_TANK_HOT_WATER_BOOST_CFG: hotWaterBoostJSON,
+		rs485.DeviceFunction_WATER_TANK_LOW_TEMP_BOOST_CFG:  lowTempJSON,
+		rs485.DeviceFunction_WATER_TANK_DISPLAY_CFG:         displayJSON,
+		rs485.DeviceFunction_WATER_TANK_BOILER_CFG:          boilerJSON,
+		rs485.DeviceFunction_WATER_TANK_SYSTEM_CFG:          systemJSON,
 	})
 
 	config, err := client.GetConfig(context.Background())
@@ -206,6 +215,12 @@ func TestGetConfig(t *testing.T) {
 	if config.Boiler.EfficiencyTimeoutMin != 30 {
 		t.Errorf("boiler = %+v", config.Boiler)
 	}
+	if config.HotWaterBoost.Target != 65 {
+		t.Errorf("hotWaterBoost = %+v", config.HotWaterBoost)
+	}
+	if config.System.TopSensorOffset != 5 || config.System.BottomSensorOffset != -3 || config.System.LogLevel != 4 {
+		t.Errorf("system = %+v", config.System)
+	}
 }
 
 func findRule(rules []models.RuleStatus, id int) *models.RuleStatus {
@@ -215,45 +230,6 @@ func findRule(rules []models.RuleStatus, id int) *models.RuleStatus {
 		}
 	}
 	return nil
-}
-
-func TestSetBoiler(t *testing.T) {
-	client, fake := newTestClient(t, nil)
-
-	if err := client.SetBoiler(context.Background(), "REQUEST_55_CELSIUS"); err != nil {
-		t.Fatalf("SetBoiler: %v", err)
-	}
-	if fake.lastCommand == nil {
-		t.Fatal("no command sent")
-	}
-	if got := fake.lastCommand.GetCommand(); got != rs485.DeviceCommand_CONTROL_WATER_TEMPERATURE {
-		t.Errorf("command = %v", got)
-	}
-	if got := fake.lastCommand.GetBoilerSetpoint(); got != rs485.BoilerSetpoint_REQUEST_55_CELSIUS {
-		t.Errorf("setpoint = %v", got)
-	}
-}
-
-func TestSetBoilerRejectsUnknownSetpoint(t *testing.T) {
-	client, _ := newTestClient(t, nil)
-
-	if err := client.SetBoiler(context.Background(), "REQUEST_99_CELSIUS"); err == nil {
-		t.Fatal("expected error for unknown setpoint")
-	}
-}
-
-func TestSetHeatPump(t *testing.T) {
-	client, fake := newTestClient(t, nil)
-
-	if err := client.SetHeatPump(context.Background(), true); err != nil {
-		t.Fatalf("SetHeatPump: %v", err)
-	}
-	if got := fake.lastCommand.GetCommand(); got != rs485.DeviceCommand_HEAT_PUMP_OVERRIDE {
-		t.Errorf("command = %v", got)
-	}
-	if !fake.lastCommand.GetBoolPayload() {
-		t.Error("bool payload = false, want true")
-	}
 }
 
 func TestSetRules(t *testing.T) {
@@ -278,6 +254,36 @@ func TestSetRules(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("items[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestTriggerRules(t *testing.T) {
+	client, fake := newTestClient(t, nil)
+
+	if err := client.TriggerRules(context.Background(), []string{"HOT_WATER_BOOST"}); err != nil {
+		t.Fatalf("TriggerRules: %v", err)
+	}
+	if got := fake.lastCommand.GetCommand(); got != rs485.DeviceCommand_TRIGGER_WATER_TANK_RULES {
+		t.Errorf("command = %v", got)
+	}
+	items := fake.lastCommand.GetItems()
+	if items == nil || len(items.GetItem()) != 1 || items.GetItem()[0] != "HOT_WATER_BOOST" {
+		t.Errorf("items = %v", items)
+	}
+}
+
+func TestCancelRules(t *testing.T) {
+	client, fake := newTestClient(t, nil)
+
+	if err := client.CancelRules(context.Background(), []string{"LEGIONELLA"}); err != nil {
+		t.Fatalf("CancelRules: %v", err)
+	}
+	if got := fake.lastCommand.GetCommand(); got != rs485.DeviceCommand_CANCEL_WATER_TANK_RULES {
+		t.Errorf("command = %v", got)
+	}
+	items := fake.lastCommand.GetItems()
+	if items == nil || len(items.GetItem()) != 1 || items.GetItem()[0] != "LEGIONELLA" {
+		t.Errorf("items = %v", items)
 	}
 }
 
@@ -331,7 +337,7 @@ func TestWriteErrorPropagates(t *testing.T) {
 	client, fake := newTestClient(t, nil)
 	fake.failWrite = true
 
-	err := client.SetHeatPump(context.Background(), true)
+	err := client.SetRules(context.Background(), []string{"MIN_TEMPERATURE"})
 	if !errors.Is(err, ErrWriteRejected) {
 		t.Fatalf("error = %v, want ErrWriteRejected", err)
 	}
@@ -350,8 +356,8 @@ func TestWriteRetriesUnavailable(t *testing.T) {
 	client, fake := newTestClientWithOptions(t, nil, WithWriteRetry(retry))
 	fake.writeFailures = 2
 
-	if err := client.SetHeatPump(context.Background(), true); err != nil {
-		t.Fatalf("SetHeatPump: %v", err)
+	if err := client.SetRules(context.Background(), []string{"MIN_TEMPERATURE"}); err != nil {
+		t.Fatalf("SetRules: %v", err)
 	}
 	if fake.writeCalls != 3 {
 		t.Errorf("write calls = %d, want 3", fake.writeCalls)
@@ -368,7 +374,7 @@ func TestWriteStopsAfterMaxAttempts(t *testing.T) {
 	client, fake := newTestClientWithOptions(t, nil, WithWriteRetry(retry))
 	fake.writeFailures = 10
 
-	err := client.SetHeatPump(context.Background(), true)
+	err := client.SetRules(context.Background(), []string{"MIN_TEMPERATURE"})
 	if !errors.Is(err, ErrWriteUnavailable) {
 		t.Fatalf("error = %v, want ErrWriteUnavailable", err)
 	}

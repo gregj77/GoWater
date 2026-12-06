@@ -50,9 +50,8 @@ func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadInterval
 		r.Get("/watertank/rules", handler.Rules)
 		r.Get("/watertank/config", handler.Config)
 		r.Get("/energy/current", handler.Energy)
+		r.Get("/energy/history", handler.EnergyHistory)
 
-		r.Put("/watertank/boiler", handler.SetBoiler)
-		r.Put("/watertank/heatpump", handler.SetHeatPump)
 		r.Put("/watertank/rules/{name}", handler.SetRule)
 		r.Put("/watertank/config", handler.WriteConfig)
 		r.Post("/watertank/config/reset", handler.ResetConfig)

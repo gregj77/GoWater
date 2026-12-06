@@ -32,67 +32,6 @@ func decodeProblem(t *testing.T, recorder *httptest.ResponseRecorder) Problem {
 	return problem
 }
 
-func TestSetBoilerCommand(t *testing.T) {
-	var got string
-	writer := &fakeWriter{setBoiler: func(setpoint string) error {
-		got = setpoint
-		return nil
-	}}
-
-	recorder := performJSON(commandRouter(writer), http.MethodPut, "/api/v1/watertank/boiler", `{"setpoint":"REQUEST_55_CELSIUS"}`)
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", recorder.Code, recorder.Body.String())
-	}
-	if got != "REQUEST_55_CELSIUS" {
-		t.Errorf("setpoint = %q", got)
-	}
-}
-
-func TestSetBoilerValidationProblem(t *testing.T) {
-	writer := &fakeWriter{setBoiler: func(string) error {
-		return &service.ValidationError{Errors: []service.FieldError{{Field: "setpoint", Message: "unknown"}}}
-	}}
-
-	recorder := performJSON(commandRouter(writer), http.MethodPut, "/api/v1/watertank/boiler", `{"setpoint":"NOPE"}`)
-	if recorder.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422", recorder.Code)
-	}
-	if got := recorder.Header().Get("Content-Type"); got != "application/problem+json" {
-		t.Errorf("content type = %q", got)
-	}
-	problem := decodeProblem(t, recorder)
-	if len(problem.Errors) != 1 || problem.Errors[0].Field != "setpoint" {
-		t.Errorf("errors = %+v", problem.Errors)
-	}
-}
-
-func TestSetHeatPumpCommand(t *testing.T) {
-	var got bool
-	writer := &fakeWriter{setHeatPump: func(on bool) error {
-		got = on
-		return nil
-	}}
-
-	recorder := performJSON(commandRouter(writer), http.MethodPut, "/api/v1/watertank/heatpump", `{"on":true}`)
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204", recorder.Code)
-	}
-	if !got {
-		t.Error("heat pump was not switched on")
-	}
-}
-
-func TestSetHeatPumpRequiresOn(t *testing.T) {
-	recorder := performJSON(commandRouter(&fakeWriter{}), http.MethodPut, "/api/v1/watertank/heatpump", `{}`)
-	if recorder.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422", recorder.Code)
-	}
-	problem := decodeProblem(t, recorder)
-	if len(problem.Errors) != 1 || problem.Errors[0].Field != "on" {
-		t.Errorf("errors = %+v", problem.Errors)
-	}
-}
-
 func TestSetRuleCommand(t *testing.T) {
 	var gotName string
 	var gotEnabled bool
@@ -124,6 +63,24 @@ func TestWriteConfigCommand(t *testing.T) {
 		t.Fatalf("status = %d, want 204", recorder.Code)
 	}
 	if gotGroup != "minTemp" || gotParam != "target" || gotValue != 55 {
+		t.Errorf("config command = %q %q %d", gotGroup, gotParam, gotValue)
+	}
+}
+
+func TestWriteConfigCommandNewGroup(t *testing.T) {
+	var gotGroup, gotParam string
+	var gotValue int32
+	writer := &fakeWriter{writeConfig: func(group, param string, value int32) error {
+		gotGroup, gotParam, gotValue = group, param, value
+		return nil
+	}}
+
+	recorder := performJSON(commandRouter(writer), http.MethodPut, "/api/v1/watertank/config",
+		`{"group":"system","param":"logLevel","value":5}`)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", recorder.Code)
+	}
+	if gotGroup != "system" || gotParam != "logLevel" || gotValue != 5 {
 		t.Errorf("config command = %q %q %d", gotGroup, gotParam, gotValue)
 	}
 }
@@ -174,12 +131,12 @@ func TestNotifyEnergyCommand(t *testing.T) {
 func TestWriteRejectsMalformedJSON(t *testing.T) {
 	tests := []string{
 		`not-json`,
-		`{"setpoint":"REQUEST_55_CELSIUS","extra":true}`,
-		`{"setpoint":"REQUEST_55_CELSIUS"} {"setpoint":"REQUEST_55_CELSIUS"}`,
+		`{"enabled":true,"extra":true}`,
+		`{"enabled":true} {"enabled":true}`,
 	}
 
 	for _, body := range tests {
-		recorder := performJSON(commandRouter(&fakeWriter{}), http.MethodPut, "/api/v1/watertank/boiler", body)
+		recorder := performJSON(commandRouter(&fakeWriter{}), http.MethodPut, "/api/v1/watertank/rules/LEGIONELLA", body)
 		if recorder.Code != http.StatusBadRequest {
 			t.Errorf("body %q: status = %d, want 400", body, recorder.Code)
 		}
@@ -194,8 +151,6 @@ func TestValidatorRules(t *testing.T) {
 		body      string
 		wantField string
 	}{
-		{name: "boiler unknown setpoint", method: http.MethodPut, path: "/api/v1/watertank/boiler", body: `{"setpoint":"REQUEST_99_CELSIUS"}`, wantField: "setpoint"},
-		{name: "heatpump missing on", method: http.MethodPut, path: "/api/v1/watertank/heatpump", body: `{}`, wantField: "on"},
 		{name: "rule missing enabled", method: http.MethodPut, path: "/api/v1/watertank/rules/LEGIONELLA", body: `{}`, wantField: "enabled"},
 		{name: "config missing group", method: http.MethodPut, path: "/api/v1/watertank/config", body: `{"param":"target","value":45}`, wantField: "group"},
 		{name: "config blank group", method: http.MethodPut, path: "/api/v1/watertank/config", body: `{"group":"","param":"target","value":45}`, wantField: "group"},

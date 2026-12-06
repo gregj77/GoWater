@@ -40,8 +40,8 @@ func TestLoadDefaults(t *testing.T) {
 	if got := cfg.Metrics.Address(); got != ":9091" {
 		t.Errorf("metrics address = %q, want :9091", got)
 	}
-	if cfg.GRPC.RequestTimeout != 10*time.Second {
-		t.Errorf("timeout = %v, want 10s", cfg.GRPC.RequestTimeout)
+	if cfg.GRPC.RequestTimeout != 30*time.Second {
+		t.Errorf("timeout = %v, want 30s", cfg.GRPC.RequestTimeout)
 	}
 	if cfg.GRPC.ReadRetry.MaxAttempts != 0 {
 		t.Errorf("read retry max attempts = %d, want 0 (infinite)", cfg.GRPC.ReadRetry.MaxAttempts)
