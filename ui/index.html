@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GoWater · Water tank control</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <span class="brand-drop"></span>
+        </span>
+        <div>
+          <h1>GoWater</h1>
+          <p>Water tank control</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="connection-state" class="status-pill status-pill--waiting" role="status">Connecting…</span>
+        <span id="last-update" class="muted" aria-live="polite">No data yet</span>
+        <button id="refresh-all" type="button" class="button button--ghost">
+          <span id="refresh-spinner" class="spinner" hidden aria-hidden="true"></span>
+          <span>Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="alert-banner" class="alert" role="alert" hidden></div>
+
+    <main class="dashboard">
+      <section class="card card--status">
+        <div class="card-heading">
+          <div>
+            <h2>Tank status</h2>
+            <p class="muted">Live values from the controller</p>
+          </div>
+          <span id="status-freshness" class="freshness freshness--unknown">unknown</span>
+        </div>
+
+        <div class="status-layout">
+          <div class="tank-visual" aria-hidden="true">
+            <div class="tank-cap"></div>
+            <div class="tank-body">
+              <div id="tank-fill" class="tank-fill"></div>
+              <div class="tank-scale">
+                <span>90°</span><span>60°</span><span>30°</span><span>0°</span>
+              </div>
+              <div id="tank-top-marker" class="tank-marker tank-marker--top"><span>—</span></div>
+              <div id="tank-bottom-marker" class="tank-marker tank-marker--bottom"><span>—</span></div>
+            </div>
+            <div class="tank-base"></div>
+            <div class="tank-legend">
+              <span class="tank-legend-item">
+                <i id="tank-top-dot" class="tank-legend-dot tank-legend-dot--top"></i>
+                <span id="tank-top-legend">Top —</span>
+              </span>
+              <span class="tank-legend-item">
+                <i id="tank-bottom-dot" class="tank-legend-dot tank-legend-dot--bottom"></i>
+                <span id="tank-bottom-legend">Bottom —</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="status-values">
+            <article class="temperature-row">
+              <div class="temperature-heading">
+                <span class="sensor-dot sensor-dot--top" aria-hidden="true"></span>
+                <div>
+                  <h3>Top sensor</h3>
+                  <p id="top-status" class="muted">—</p>
+                </div>
+                <strong id="top-temperature" class="temperature-value">—</strong>
+              </div>
+              <div class="bar"><span id="top-bar" class="bar-fill bar-fill--top"></span></div>
+            </article>
+
+            <article class="temperature-row">
+              <div class="temperature-heading">
+                <span class="sensor-dot sensor-dot--bottom" aria-hidden="true"></span>
+                <div>
+                  <h3>Bottom sensor</h3>
+                  <p id="bottom-status" class="muted">—</p>
+                </div>
+                <strong id="bottom-temperature" class="temperature-value">—</strong>
+              </div>
+              <div class="bar"><span id="bottom-bar" class="bar-fill bar-fill--bottom"></span></div>
+            </article>
+
+            <div class="status-mini-grid">
+              <article class="mini-stat">
+                <span class="mini-label">Boiler setpoint</span>
+                <strong id="status-boiler-setpoint">—</strong>
+                <span id="status-boiler-setpoint-hint" class="muted">—</span>
+              </article>
+              <article class="mini-stat">
+                <span class="mini-label">Boiler output</span>
+                <strong id="status-boiler-output">—</strong>
+                <span id="status-boiler-hint" class="muted">—</span>
+              </article>
+              <article class="mini-stat">
+                <span class="mini-label">Heat pump relay</span>
+                <strong id="status-heatpump">—</strong>
+                <span id="status-heatpump-hint" class="muted">—</span>
+              </article>
+              <article class="mini-stat">
+                <span class="mini-label">Heating progress</span>
+                <strong id="status-heating-progress">—</strong>
+                <span id="status-heating-progress-hint" class="muted">—</span>
+              </article>
+            </div>
+            <p id="status-meta" class="card-meta">Waiting for the first adapter update.</p>
+          </div>
+        </div>
+      </section>
+<section class="card card--energy">
+        <div class="card-heading">
+          <div>
+            <h2>Energy balance</h2>
+            <p class="muted">Current meter reading and history</p>
+          </div>
+          <span id="energy-direction" class="badge badge--neutral">idle</span>
+        </div>
+        <div class="energy-value-row">
+          <strong id="energy-watts" class="energy-value">—</strong>
+          <span class="energy-unit">W</span>
+        </div>
+        <div id="energy-gauge" class="energy-gauge" role="img"><span id="energy-bar" class="energy-gauge-fill"></span></div>
+
+        <div class="energy-history">
+          <div class="energy-history-heading">
+            <span class="mini-label">History</span>
+            <span id="energy-history-range" class="muted">—</span>
+          </div>
+          <div class="energy-chart-wrap">
+            <canvas id="energy-chart" class="energy-chart" role="img"
+                    aria-label="Energy balance history. Negative values are production (export to the grid), positive values are import from the grid."></canvas>
+            <div id="energy-chart-tooltip" class="energy-chart-tooltip" role="status" hidden></div>
+          </div>
+          <div class="energy-history-legend">
+            <span class="energy-history-legend-item energy-history-legend-item--export">export</span>
+            <span class="energy-history-legend-item energy-history-legend-item--import">import</span>
+            <span id="energy-history-count" class="muted">0 / 512 points</span>
+          </div>
+          <p id="energy-history-empty" class="empty-state">Waiting for the meter history…</p>
+        </div>
+        <p id="energy-meta" class="card-meta">Waiting for the meter.</p>
+      </section>
+
+      
+<section class="card card--rules">
+        <div class="card-heading">
+          <div>
+            <h2>Rules</h2>
+            <p class="muted">Enable or disable controller rules</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="rules-count" class="badge badge--neutral">—</span>
+            <span class="loading-line">
+              <span id="rules-spinner" class="spinner" hidden aria-hidden="true"></span>
+              <span id="rules-refreshed" class="muted">not refreshed yet</span>
+            </span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Rule</th>
+                <th scope="col">State</th>
+                <th scope="col">Enabled / action</th>
+              </tr>
+            </thead>
+            <tbody id="rules-body"></tbody>
+          </table>
+        </div>
+        <p id="rules-empty" class="empty-state">Waiting for rules from the adapter.</p>
+      </section>
+
+      <details class="card card--config card--collapsible">
+        <summary class="card-heading">
+          <div>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Controller settings</h2>
+            <p class="muted">Local display thresholds and sensor calibration (advanced). Rule parameters live in the Rules table.</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="config-freshness" class="freshness freshness--unknown">unknown</span>
+            <span id="config-spinner" class="spinner" hidden aria-hidden="true"></span>
+          </div>
+        </summary>
+
+        <div class="collapsible-body">
+          <div id="config-tabs" class="tabs" role="tablist" aria-label="Controller settings groups"></div>
+          <p id="config-rule-context" class="rule-context"></p>
+          <div id="config-fields" class="config-fields"></div>
+          <p id="config-empty" class="empty-state">Waiting for configuration from the adapter.</p>
+          <p id="config-meta" class="card-meta">—</p>
+
+          <details class="reset-panel">
+            <summary>Reset configuration</summary>
+            <p class="muted">Restores adapter defaults for the selected groups. This action cannot be undone.</p>
+            <div id="reset-mask-list" class="reset-mask-list"></div>
+            <div class="reset-actions">
+              <button id="reset-config" type="button" class="button button--danger">Reset selected</button>
+              <span id="reset-mask-preview" class="muted">mask 0x0000</span>
+            </div>
+          </details>
+        </div>
+      </details>
+      <details class="card card--schedules card--collapsible">
+        <summary class="card-heading">
+          <div>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Schedules</h2>
+            <p class="muted">Rule automation stored as one JSON file per schedule. Missed runs are skipped, never replayed.</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="schedules-count" class="badge badge--neutral">—</span>
+            <span class="loading-line">
+              <span id="schedules-spinner" class="spinner" hidden aria-hidden="true"></span>
+              <span id="schedules-dir" class="muted">—</span>
+            </span>
+          </div>
+        </summary>
+
+        <div class="collapsible-body">
+          <div class="schedule-toolbar">
+            <button id="schedule-new" type="button" class="button button--small">New schedule</button>
+            <span id="schedules-meta" class="muted">—</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Schedule</th>
+                  <th scope="col">Trigger</th>
+                  <th scope="col">Next run</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="schedules-body"></tbody>
+            </table>
+          </div>
+          <p id="schedules-empty" class="empty-state">No schedules defined yet. Create one here, or drop a JSON file into the schedules directory.</p>
+
+          <form id="schedule-form" class="schedule-form" hidden novalidate>
+            <h3 id="schedule-form-title">New schedule</h3>
+            <div class="schedule-form-grid">
+              <label class="schedule-field">
+                <span class="schedule-label">Id <em class="muted">(JSON file name)</em></span>
+                <input id="schedule-id" type="text" pattern="[a-z0-9][a-z0-9._-]*" maxlength="64" autocomplete="off" placeholder="min-temp-autumn">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Name</span>
+                <input id="schedule-name" type="text" autocomplete="off" placeholder="MIN_TEMPERATURE — heating season">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Trigger</span>
+                <select id="schedule-trigger-type">
+                  <option value="cron">Recurring (cron)</option>
+                  <option value="once">One-shot (date &amp; time)</option>
+                </select>
+              </label>
+              <div class="schedule-field" data-trigger="cron">
+                <div class="schedule-field-head">
+                  <label class="schedule-label" for="schedule-expr">Cron expression</label>
+                  <button type="button" class="rule-info" id="cron-help" aria-label="Cron expression help"
+                          aria-expanded="false" aria-describedby="schedule-tooltip">i</button>
+                </div>
+                <input id="schedule-expr" type="text" autocomplete="off" placeholder="0 18 * * *">
+              </div>
+              <label class="schedule-field" data-trigger="cron">
+                <span class="schedule-label">Timezone</span>
+                <input id="schedule-timezone" type="text" autocomplete="off" placeholder="Europe/Warsaw">
+              </label>
+              <label class="schedule-field" data-trigger="once">
+                <span class="schedule-label">Date &amp; time</span>
+                <input id="schedule-at" type="datetime-local" step="60">
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Rule</span>
+                <select id="schedule-rule"></select>
+              </label>
+              <label class="schedule-field">
+                <span class="schedule-label">Rule action when it fires</span>
+                <select id="schedule-action">
+                  <option value="true">Enable the rule</option>
+                  <option value="false">Disable the rule</option>
+                </select>
+              </label>
+            </div>
+            <p class="muted schedule-form-hint">Cron triggers are evaluated in their timezone (default <code>Europe/Warsaw</code>); open the ⓘ next to “Cron expression” for examples.</p>
+            <div class="schedule-form-actions">
+              <button id="schedule-save" type="submit" class="button">Save schedule</button>
+              <button id="schedule-cancel" type="button" class="button button--ghost">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </details>
+
+
+</main>
+
+    <footer class="footer">
+      <span>GoWater · <span id="version">version unknown</span></span>
+      <span id="footer-api">API: /api/v1</span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="rule-tooltip" class="rule-tooltip" role="tooltip" hidden></div>
+  <div id="schedule-tooltip" class="rule-tooltip rule-tooltip--help" role="tooltip" hidden></div>
+  <noscript><p class="noscript">GoWater needs JavaScript enabled.</p></noscript>
+
+  <script src="/assets/jquery-3.7.1.min.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

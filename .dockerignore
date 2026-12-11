@@ -1,0 +1,16 @@
+# Build context trim: only the Go sources and the embedded UI are needed.
+# Keeping this small also keeps local schedule files and git history out of the
+# build context.
+.git
+.github
+.idea
+.vscode
+
+# Local runtime data
+schedules
+*.log
+
+# Docs and tooling output
+*.md
+LICENSE
+*.exe
