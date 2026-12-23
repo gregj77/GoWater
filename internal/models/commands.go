@@ -2,6 +2,20 @@ package models
 
 import "strings"
 
+// DebugRuleName is the controller's manual debug override rule (DebugRule, bit 7).
+// It is not an automation rule: enabling it alone disables every other rule and
+// hands the pot / relay to the debug values. GoWater drives it through the debug
+// endpoints, not the rules table.
+const DebugRuleName = "DEBUG_OVERRIDE"
+
+// Debug override configuration (holding registers 256/257), applied only while the
+// DEBUG_OVERRIDE rule owns the hardware.
+const (
+	DebugGroup        = "debug"
+	DebugPotStepParam = "potStep"
+	DebugRelayParam   = "relay"
+)
+
 // RuleSpec describes one rule bit exposed by the adapter. ID is the rule bit
 // reported by WATER_TANK_RULE_STATE (and used in every rule mask): bit0 MinTemp,
 // bit1 HighProd, bit2 HotWaterBoost, bit3 Legionella, bit4 LowTempBoost,
@@ -84,6 +98,9 @@ var configParamSpecs = []ConfigParamSpec{
 	{Group: "system", Param: "topSensorOffset", AdapterName: "systemTopSensorOffset", Min: -32768, Max: 32767},
 	{Group: "system", Param: "bottomSensorOffset", AdapterName: "systemBottomSensorOffset", Min: -32768, Max: 32767},
 	{Group: "system", Param: "logLevel", AdapterName: "systemLogLevel", Min: 0, Max: 6},
+
+	{Group: DebugGroup, Param: DebugPotStepParam, AdapterName: "debugPotStep", Min: 0, Max: 255},
+	{Group: DebugGroup, Param: DebugRelayParam, AdapterName: "debugRelayState", Min: 0, Max: 1},
 }
 
 // IsConfigGroup reports whether the group is known.
@@ -152,5 +169,9 @@ func (s ConfigParamSpec) Apply(config *WaterTankConfig, value int32) {
 		config.System.BottomSensorOffset = value
 	case "systemLogLevel":
 		config.System.LogLevel = value
+	case "debugPotStep":
+		config.Debug.PotStep = value
+	case "debugRelayState":
+		config.Debug.Relay = value
 	}
 }

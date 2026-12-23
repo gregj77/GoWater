@@ -19,6 +19,11 @@
   };
   const MAX_TEMP_C = 90;
 
+  // Manual debug override rule (DebugRule, bit 7). It is not an automation rule:
+  // the Debug card drives it (pot step + relay) and it is hidden from the Rules
+  // table, which lists only the automation rules.
+  const DEBUG_RULE_NAME = "DEBUG_OVERRIDE";
+
   const TEMPERATURE_COLOR_STOPS = [
     { at: 0, rgb: [37, 99, 235] },
     { at: 0.25, rgb: [34, 211, 238] },
@@ -250,6 +255,7 @@
     scheduleForm: { mode: "create", id: null },
     configGroup: STANDALONE_CONFIG_GROUPS[0].key,
     expandedRules: {},
+    debug: { pending: false },
     lastUpdateAt: null,
     pending: {
       reset: false,
@@ -1118,7 +1124,9 @@ function temperaturePercent(value) {
 
   function renderRules() {
     hideRuleTooltip();
-    const rules = Array.isArray(state.rules) ? state.rules : [];
+    renderDebugCard();
+    const allRules = Array.isArray(state.rules) ? state.rules : [];
+    const rules = allRules.filter((rule) => !isDebugRule(rule));
     const $body = $("#rules-body").empty();
 
     if (!rules.length) {
@@ -1205,6 +1213,79 @@ function temperaturePercent(value) {
 
   function setRule(rule, $input) {
     sendRuleCommand(rule, $input.prop("checked"), $input);
+  }
+
+  // --- Debug override (manual hardware control) ---------------------------
+
+  function isDebugRule(rule) {
+    return String(rule && rule.name ? rule.name : "").toUpperCase() === DEBUG_RULE_NAME;
+  }
+
+  function debugRuleState() {
+    const rules = Array.isArray(state.rules) ? state.rules : [];
+    const rule = rules.find(isDebugRule);
+    if (!rule) return { present: false, active: false };
+    const active = Boolean(rule.isActive) || String(rule.state || "").toUpperCase() === "RUNNING";
+    return { present: true, active: active };
+  }
+
+  function renderDebugCard() {
+    const info = debugRuleState();
+    const pending = Boolean(state.debug.pending);
+
+    $("#debug-state")
+      .text(info.active ? "active" : "inactive")
+      .removeClass("badge--on badge--off badge--neutral")
+      .addClass(info.active ? "badge--on" : "badge--neutral");
+
+    $("#debug-meta").text(info.active
+      ? "Debug mode active — every other rule is disabled. Release to restore them."
+      : "Debug mode is inactive; the automation rules are in control.");
+
+    $("#debug-pot, #debug-relay, #debug-apply, #debug-release").prop("disabled", pending);
+  }
+
+  function applyDebug() {
+    if (state.debug.pending) return;
+    const pot = Number($("#debug-pot").val());
+    if (!Number.isInteger(pot) || pot < 0 || pot > 255) {
+      toast("Potentiometer step must be a whole number between 0 and 255.", true);
+      $("#debug-pot").trigger("focus");
+      return;
+    }
+    const relay = $("#debug-relay").is(":checked");
+    if (!window.confirm("Enable debug override? This disables every other rule until you release it.")) return;
+
+    state.debug.pending = true;
+    renderDebugCard();
+    writeJSON("PUT", "/watertank/debug", { potStep: pot, relay: relay })
+      .done(() => {
+        toast("Debug override applied.");
+        refreshAll(false);
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot apply the debug override"), true))
+      .always(() => {
+        state.debug.pending = false;
+        renderDebugCard();
+      });
+  }
+
+  function releaseDebug() {
+    if (state.debug.pending) return;
+    if (!window.confirm("Release the debug override and restore the previous rules?")) return;
+
+    state.debug.pending = true;
+    renderDebugCard();
+    $.ajax({ url: API + "/watertank/debug", method: "DELETE", cache: false })
+      .done(() => {
+        toast("Debug override released.");
+        refreshAll(false);
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot release the debug override"), true))
+      .always(() => {
+        state.debug.pending = false;
+        renderDebugCard();
+      });
   }
 
   function toggleRuleConfig(name) {
@@ -1687,6 +1768,9 @@ function temperaturePercent(value) {
     syncScheduleTriggerFields();
 
     $("#refresh-all").on("click", () => refreshAll(true));
+    $("#debug-apply").on("click", applyDebug);
+    $("#debug-release").on("click", releaseDebug);
+    renderDebugCard();
     $("#reset-config").on("click", resetConfig);
     bindRuleTooltipHandlers();
     renderEnergyChart();
