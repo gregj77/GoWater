@@ -52,6 +52,8 @@ type fakeWriter struct {
 	resetConfig    func(int32) error
 	notifyEnergy   func(int32) error
 	refreshRules   func() ([]models.RuleStatus, error)
+	applyDebug     func(int32, bool) error
+	releaseDebug   func() error
 }
 
 func (f *fakeWriter) SetRuleEnabled(_ context.Context, name string, enabled bool) error {
@@ -87,6 +89,20 @@ func (f *fakeWriter) RefreshRules(context.Context) ([]models.RuleStatus, error) 
 		return f.refreshRules()
 	}
 	return nil, nil
+}
+
+func (f *fakeWriter) ApplyDebugOverride(_ context.Context, potStep int32, relay bool) error {
+	if f.applyDebug != nil {
+		return f.applyDebug(potStep, relay)
+	}
+	return nil
+}
+
+func (f *fakeWriter) ReleaseDebugOverride(context.Context) error {
+	if f.releaseDebug != nil {
+		return f.releaseDebug()
+	}
+	return nil
 }
 
 func testIntervals() config.ReadIntervals {

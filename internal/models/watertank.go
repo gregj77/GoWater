@@ -99,6 +99,10 @@ type WaterTankConfig struct {
 	Display       DisplayConfig       `json:"display"`
 	Boiler        BoilerConfig        `json:"boiler"`
 	System        SystemConfig        `json:"system"`
+	// Debug is the manual debug override (registers 256/257). It is not read
+	// back from the controller (the holding block is sparse and the debug group
+	// has no read function), so it only reflects the last value GoWater wrote.
+	Debug DebugConfig `json:"debug"`
 }
 
 type MinTempConfig struct {
@@ -139,6 +143,14 @@ type DisplayZoneConfig struct {
 type BoilerConfig struct {
 	SensorTimeoutMin     int32 `json:"sensorTimeoutMin"`
 	EfficiencyTimeoutMin int32 `json:"efficiencyTimeoutMin"`
+}
+
+// DebugConfig is the manual debug override state (holding registers 256/257):
+// the raw MCP41010 pot step (0..255) and the heat-pump relay (0/1). Only applied
+// while the DEBUG_OVERRIDE rule owns the hardware.
+type DebugConfig struct {
+	PotStep int32 `json:"potStep"`
+	Relay   int32 `json:"relay"`
 }
 
 // SystemConfig is the controller system/calibration group (holding registers

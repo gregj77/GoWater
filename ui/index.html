@@ -181,6 +181,45 @@
         <p id="rules-empty" class="empty-state">Waiting for rules from the adapter.</p>
       </section>
 
+      <details class="card card--debug card--collapsible">
+        <summary class="card-heading">
+          <div>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Debug override</h2>
+            <p class="muted">Manual hardware control — takes exclusive control and disables every other rule.</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="debug-state" class="badge badge--neutral">inactive</span>
+          </div>
+        </summary>
+
+        <div class="collapsible-body">
+          <p class="debug-note">Debug mode disables all automation rules and drives the boiler potentiometer (register 256, 0–255) and the heat-pump relay (register 257) directly. Release restores the rules that were enabled before.</p>
+          <div class="config-fields">
+            <div class="config-field">
+              <label>
+                <strong>Potentiometer step</strong>
+                <span>MCP41010 wiper 0–255. 0 = maximum firing (~25&nbsp;°C), 232 ≈ 90&nbsp;°C idle, 255 = maximum resistance.</span>
+              </label>
+              <div class="config-input-row">
+                <input id="debug-pot" type="number" min="0" max="255" step="1" value="232" aria-label="Debug potentiometer step">
+                <button id="debug-apply" type="button" class="button">Apply &amp; take over</button>
+              </div>
+            </div>
+            <div class="config-field">
+              <label>
+                <strong>Heat-pump relay</strong>
+                <span>Force the relay on or off while debug mode is active.</span>
+              </label>
+              <div class="config-input-row">
+                <label class="rule-toggle"><input id="debug-relay" type="checkbox" aria-label="Debug relay state"></label>
+                <button id="debug-release" type="button" class="button button--danger">Release</button>
+              </div>
+            </div>
+          </div>
+          <p id="debug-meta" class="card-meta">Debug mode is inactive; the automation rules are in control.</p>
+        </div>
+      </details>
+
       <details class="card card--config card--collapsible">
         <summary class="card-heading">
           <div>

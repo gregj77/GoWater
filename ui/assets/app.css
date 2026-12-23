@@ -150,7 +150,17 @@ h3 { font-size: 0.9rem; font-weight: 650; }
 
 .card--status { grid-column: span 7; }
 .card--energy { grid-column: span 5; }
-.card--rules, .card--config, .card--schedules { grid-column: span 12; }
+.card--rules, .card--config, .card--schedules, .card--debug { grid-column: span 12; }
+
+.debug-note {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--amber);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.07);
+  color: #fde68a;
+  font-size: 0.78rem;
+}
 
 .app-shell.is-offline .card {
   filter: grayscale(1) brightness(0.82);

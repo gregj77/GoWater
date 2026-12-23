@@ -387,6 +387,66 @@ func TestCommanderClassifiesUpstreamErrors(t *testing.T) {
 	}
 }
 
+func TestCommanderDebugOverrideTakesExclusiveControl(t *testing.T) {
+	var setRules []string
+	client := &fakeCommandClient{
+		setRules:    func(rules []string) error { setRules = append([]string(nil), rules...); return nil },
+		writeConfig: func(string, int32) error { return nil },
+	}
+	cache := populatedTank()
+	commander := NewTankCommander(client, cache)
+
+	if err := commander.ApplyDebugOverride(context.Background(), 100, true); err != nil {
+		t.Fatalf("ApplyDebugOverride: %v", err)
+	}
+	// The takeover must be the exclusive DEBUG_OVERRIDE mask, not the previous set.
+	if len(setRules) != 1 || setRules[0] != models.DebugRuleName {
+		t.Fatalf("setRules = %v, want [%s]", setRules, models.DebugRuleName)
+	}
+	if got := cache.GetConfig().Debug; got.PotStep != 100 || got.Relay != 1 {
+		t.Errorf("cached debug = %+v, want potStep 100 relay 1", got)
+	}
+
+	// Release restores the policy captured before the takeover.
+	setRules = nil
+	if err := commander.ReleaseDebugOverride(context.Background()); err != nil {
+		t.Fatalf("ReleaseDebugOverride: %v", err)
+	}
+	want := []string{"MIN_TEMPERATURE", "HEAT_PUMP_CONTROL", "BOILER_CONTROL"}
+	if !sameStringSet(setRules, want) {
+		t.Errorf("restored rules = %v, want set %v", setRules, want)
+	}
+}
+
+func TestCommanderReleaseWithoutTakeoverUsesDefaultPolicy(t *testing.T) {
+	var got []string
+	client := &fakeCommandClient{setRules: func(rules []string) error {
+		got = append([]string(nil), rules...)
+		return nil
+	}}
+	commander := NewTankCommander(client, populatedTank())
+
+	if err := commander.ReleaseDebugOverride(context.Background()); err != nil {
+		t.Fatalf("ReleaseDebugOverride: %v", err)
+	}
+	if !sameStringSet(got, defaultRulePolicy) {
+		t.Errorf("rules = %v, want the default policy %v", got, defaultRulePolicy)
+	}
+}
+
+func TestCommanderDebugOverrideValidatesPotStep(t *testing.T) {
+	commander := NewTankCommander(&fakeCommandClient{}, populatedTank())
+
+	err := commander.ApplyDebugOverride(context.Background(), 300, false)
+	var validation *ValidationError
+	if !errors.As(err, &validation) {
+		t.Fatalf("error = %v, want ValidationError", err)
+	}
+	if len(validation.Errors) != 1 || validation.Errors[0].Field != "potStep" {
+		t.Errorf("validation = %+v, want field potStep", validation.Errors)
+	}
+}
+
 func sameStringSet(got, want []string) bool {
 	if len(got) != len(want) {
 		return false

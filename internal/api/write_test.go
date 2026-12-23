@@ -128,6 +128,39 @@ func TestNotifyEnergyCommand(t *testing.T) {
 	}
 }
 
+func TestApplyDebugOverrideCommand(t *testing.T) {
+	var gotPot int32
+	var gotRelay bool
+	writer := &fakeWriter{applyDebug: func(pot int32, relay bool) error {
+		gotPot, gotRelay = pot, relay
+		return nil
+	}}
+
+	recorder := performJSON(commandRouter(writer), http.MethodPut, "/api/v1/watertank/debug", `{"potStep":100,"relay":true}`)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", recorder.Code)
+	}
+	if gotPot != 100 || !gotRelay {
+		t.Errorf("apply = %d %v, want 100 true", gotPot, gotRelay)
+	}
+}
+
+func TestReleaseDebugOverrideCommand(t *testing.T) {
+	called := false
+	writer := &fakeWriter{releaseDebug: func() error {
+		called = true
+		return nil
+	}}
+
+	recorder := performJSON(commandRouter(writer), http.MethodDelete, "/api/v1/watertank/debug", "")
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", recorder.Code)
+	}
+	if !called {
+		t.Error("release was not called")
+	}
+}
+
 func TestWriteRejectsMalformedJSON(t *testing.T) {
 	tests := []string{
 		`not-json`,
@@ -157,6 +190,8 @@ func TestValidatorRules(t *testing.T) {
 		{name: "config unknown group", method: http.MethodPut, path: "/api/v1/watertank/config", body: `{"group":"nope","param":"target","value":45}`, wantField: "group"},
 		{name: "reset negative mask", method: http.MethodPost, path: "/api/v1/watertank/config/reset", body: `{"mask":-1}`, wantField: "mask"},
 		{name: "energy missing watts", method: http.MethodPost, path: "/api/v1/energy/balance", body: `{}`, wantField: "watts"},
+		{name: "debug pot out of range", method: http.MethodPut, path: "/api/v1/watertank/debug", body: `{"potStep":300,"relay":true}`, wantField: "potStep"},
+		{name: "debug missing relay", method: http.MethodPut, path: "/api/v1/watertank/debug", body: `{"potStep":10}`, wantField: "relay"},
 	}
 
 	for _, test := range tests {

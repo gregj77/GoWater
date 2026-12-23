@@ -65,6 +65,8 @@ adapter and return `204 No Content` on success.
 | `PUT` | `/api/v1/watertank/rules/{name}` | `{"enabled":true}` (one-shot rules are also triggered) |
 | `PUT` | `/api/v1/watertank/config` | `{"group":"minTemp","param":"target","value":55}` |
 | `POST` | `/api/v1/watertank/config/reset` | `{"mask":65535}` |
+| `PUT` | `/api/v1/watertank/debug` | `{"potStep":100,"relay":true}` — manual override; disables every other rule |
+| `DELETE` | `/api/v1/watertank/debug` | — release the override and restore the previous rules |
 | `POST` | `/api/v1/energy/balance` | `{"watts":-700}` |
 | `GET` | `/api/v1/schedules` | Stored schedules with their next run |
 | `POST` | `/api/v1/schedules` | Create a schedule (one JSON file) |
@@ -82,8 +84,12 @@ production (negative watts) below and import (positive watts) above the zero
 line.
 
 Boiler setpoint/output, heat-pump relay and heating progress are read-only live
-values controlled by the ESP32 rules; there are no manual boiler/heat-pump
-override endpoints.
+values controlled by the ESP32 rules. The only manual exception is the **Debug
+override** card (`PUT` / `DELETE /api/v1/watertank/debug`): it takes exclusive
+control (disabling every other rule) to drive the boiler potentiometer and the
+heat-pump relay directly, and releasing it restores the rules that were enabled
+before (or the controller's default policy). Set the pot with the numeric field
+(0–255, `232` ≈ 90 °C idle) and the relay with the checkbox.
 
 Rules are not streamed: `GET /api/v1/watertank/rules` reads
 `WATER_TANK_RULE_STATE` on demand — on the first dashboard load, from the topbar

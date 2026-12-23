@@ -39,6 +39,8 @@ type TankWriter interface {
 	ResetConfig(ctx context.Context, mask int32) error
 	NotifyEnergy(ctx context.Context, watts int32) error
 	RefreshRules(ctx context.Context) ([]models.RuleStatus, error)
+	ApplyDebugOverride(ctx context.Context, potStep int32, relay bool) error
+	ReleaseDebugOverride(ctx context.Context) error
 }
 
 type Handler struct {
@@ -253,6 +255,45 @@ func (h *Handler) NotifyEnergy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.writer.NotifyEnergy(r.Context(), *request.Watts); err != nil {
+		writeCommandError(w, r, err)
+		return
+	}
+	writeNoContent(w)
+}
+
+type debugOverrideRequest struct {
+	PotStep *int32 `json:"potStep" validate:"required,min=0,max=255"`
+	Relay   *bool  `json:"relay" validate:"required"`
+}
+
+// ApplyDebugOverride (PUT /watertank/debug) hands the boiler and the heat-pump
+// relay to the controller's manual debug rule: it writes the pot step (register
+// 256) and relay (register 257) and disables every other rule.
+func (h *Handler) ApplyDebugOverride(w http.ResponseWriter, r *http.Request) {
+	if !h.writerReady(w) {
+		return
+	}
+	var request debugOverrideRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if !validateRequest(w, &request) {
+		return
+	}
+	if err := h.writer.ApplyDebugOverride(r.Context(), *request.PotStep, *request.Relay); err != nil {
+		writeCommandError(w, r, err)
+		return
+	}
+	writeNoContent(w)
+}
+
+// ReleaseDebugOverride (DELETE /watertank/debug) restores the rules that were
+// enabled before the debug override took over.
+func (h *Handler) ReleaseDebugOverride(w http.ResponseWriter, r *http.Request) {
+	if !h.writerReady(w) {
+		return
+	}
+	if err := h.writer.ReleaseDebugOverride(r.Context()); err != nil {
 		writeCommandError(w, r, err)
 		return
 	}

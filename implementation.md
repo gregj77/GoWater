@@ -147,6 +147,8 @@ zwraca `success`). Sukces: `204 No Content`. Błędy: RFC 9457
 | 6 | `PUT` | `/api/v1/watertank/config` | `{"group": "minTemp", "param": "target", "value": 55}` | Zapisuje parametr |
 | 7 | `POST` | `/api/v1/watertank/config/reset` | `{"mask": 65535}` | Resetuje konfigurację |
 | 8 | `POST` | `/api/v1/energy/balance` | `{"watts": -700}` | Wysyła bilans energii |
+| 9 | `PUT` | `/api/v1/watertank/debug` | `{"potStep": 100, "relay": true}` | Debug override: zapisuje rej. 256/257 i ustawia politykę na wyłącznie `DEBUG_OVERRIDE` (wszystkie pozostałe reguły wyłączone) |
+| 10 | `DELETE` | `/api/v1/watertank/debug` | — | Zwolnienie debug override; przywraca reguły włączone przed przejęciem |
 
 Uwagi:
 - `Name` reguły jest case-insensitive (np. `legionella` → `LEGIONELLA`).
@@ -195,6 +197,10 @@ requestujące temperaturę.
 `MIN_TEMPERATURE`, `HIGH_PRODUCTION_YIELD`, `HOT_WATER_BOOST`, `LEGIONELLA`,
 `LOW_TEMPERATURE_BOOST`, `HEAT_PUMP_CONTROL`, `BOILER_CONTROL`.
 
+> `DEBUG_OVERRIDE` (bit 7) nie jest regułą automatyki i świadomie **nie** występuje w tej
+> liście ani w tabeli reguł — steruje nią dedykowany endpoint `PUT`/`DELETE
+> /api/v1/watertank/debug`.
+
 ### 3.6 Parametry konfiguracji (dla PUT /config)
 
 | `group` | `param` | `adapter name` | Zakres |
@@ -210,6 +216,8 @@ requestujące temperaturę.
 | `hotWaterBoost` | `target` | `hotWaterBoostTarget` | 0–90 |
 | `system` | `topSensorOffset`, `bottomSensorOffset` | `systemTopSensorOffset`, `systemBottomSensorOffset` | -32768–32767 |
 | `system` | `logLevel` | `systemLogLevel` | 0–6 |
+| `debug` | `potStep` | `debugPotStep` | 0–255 (rej. 256; tylko gdy aktywny `DEBUG_OVERRIDE`) |
+| `debug` | `relay` | `debugRelayState` | 0–1 (rej. 257; tylko gdy aktywny `DEBUG_OVERRIDE`) |
 
 Walidacja zakresów jest w Go (`models.ConfigParamSpec`), a nie w UI/adapterze.
 
@@ -499,10 +507,14 @@ w gicie.
 
 ## 10. Uwagi i ograniczenia
 
-- **Adapter nie jest modyfikowany.** Rejestry 24-27 (`configOverrideMask`, status
-  zapisu, ostatnie odrzucone polecenie) nie są wystawiane przez
-  `gRPCModbusAdapter`; `success` w `CommandResponse` oznacza tylko, że ramka
-  została zapisana i odbita, a nie że kontroler przyjął wartość.
+- **Adapter wystawia regułę debug i jej parametry (bez zmian protobuf).** Kontroler
+  (firmware ESP32) ma ręczną regułę `DebugRule` (bit 7 = `0x80`). Adapter mapuje ją
+  jako `RuleType.DEBUG_OVERRIDE` (widoczną w `WATER_TANK_RULE_MASKS` /
+  `WATER_TANK_RULE_STATE`) oraz dodaje parametry `debugPotStep` (rej. 256) i
+  `debugRelayState` (rej. 257) do `WRITE_WATER_TANK_CFG`. Nie dodano nowych
+  funkcji/komend proto, więc SDK Go nie wymaga regeneracji. GoWater steruje
+  regułą przez dedykowane `PUT` / `DELETE /api/v1/watertank/debug` (maska z tylko
+  bitem 7), a nie przez tabelę reguł (reguła jest z niej ukryta).
 - **Postęp grzania i liczba żądań pompy** (`heatingProgress`,
   `heatPump.requestCount`) są dostępne w `WATER_TANK_STATUS`.
 - **Harmonogram na plikach.** Jeden plik JSON per zadanie w katalogu z
