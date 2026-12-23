@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gregj77/GoWater/internal/config"
@@ -140,11 +138,11 @@ func (c *client) GetEnergy(ctx context.Context) (int32, error) {
 		return 0, err
 	}
 
-	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+	watts, err := models.ParseWatts(raw)
 	if err != nil {
-		return 0, fmt.Errorf("parse %s value %q: %w", rs485.DeviceFunction_CURRENT_POWER, raw, err)
+		return 0, fmt.Errorf("parse %s: %w", rs485.DeviceFunction_CURRENT_POWER, err)
 	}
-	return int32(value), nil
+	return watts, nil
 }
 
 // GetRules reads WATER_TANK_RULE_STATE: a single frame (input registers 6..23)
