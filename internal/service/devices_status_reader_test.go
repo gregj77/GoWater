@@ -64,6 +64,53 @@ func TestHandleCurrentPower(t *testing.T) {
 	}
 }
 
+// The adapter reports CURRENT_POWER as a string formatted like the Java Float
+// behind it ("956.0"), which is the format the real meters emit.
+func TestHandleCurrentPowerWithFloatValue(t *testing.T) {
+	cases := []struct {
+		raw   string
+		watts int32
+	}{
+		{raw: "956.0", watts: 956},
+		{raw: "970.4", watts: 970},
+		{raw: "-700.5", watts: -701},
+	}
+
+	for _, tc := range cases {
+		reader := NewStatusReader(nil)
+
+		reader.handleCurrentPower(&rs485.Response{
+			FunctionName: rs485.DeviceFunction_CURRENT_POWER,
+			Value:        tc.raw,
+		})
+
+		select {
+		case watts := <-reader.PowerBalance:
+			if watts != tc.watts {
+				t.Errorf("raw %q: watts = %d, want %d", tc.raw, watts, tc.watts)
+			}
+		default:
+			t.Fatalf("raw %q: power balance was not published", tc.raw)
+		}
+	}
+}
+
+func TestHandleCurrentPowerDropsUnparsableValue(t *testing.T) {
+	reader := NewStatusReader(nil)
+
+	reader.handleCurrentPower(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_CURRENT_POWER,
+		Value:        "not-a-number",
+	})
+
+	select {
+	case watts := <-reader.PowerBalance:
+		t.Errorf("unexpected power balance published: %d", watts)
+	default:
+		// expected: unparsable input is logged and dropped
+	}
+}
+
 func TestHandleMalformedTankStatus(t *testing.T) {
 	reader := NewStatusReader(nil)
 

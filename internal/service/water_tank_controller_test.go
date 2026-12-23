@@ -93,6 +93,27 @@ func TestEnergyForwarderSendsZeroOnSilence(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return containsReading(client.snapshot(), 0) })
 }
 
+// The meter reports CURRENT_POWER with float formatting ("970.4" is how the
+// adapter serialises the java.lang.Float behind it), but what reaches the ESP32
+// must be an int: the adapter packs IntPayload as a 32-bit signed balance into
+// the tank command registers (1001/1002). A non-int payload would record as 0.
+func TestEnergyForwarderSendsWholeWattsForFloatReading(t *testing.T) {
+	reader := NewStatusReader(nil)
+	client := &fakeEnergyClient{}
+	controller := NewWaterTankController(client, reader.PowerBalance, 15*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	controller.Init(ctx)
+
+	reader.handleCurrentPower(&rs485.Response{
+		FunctionName: rs485.DeviceFunction_CURRENT_POWER,
+		Value:        "970.4",
+	})
+
+	waitFor(t, time.Second, func() bool { return containsReading(client.snapshot(), 970) })
+}
+
 func containsReading(values []int32, want int32) bool {
 	for _, value := range values {
 		if value == want {

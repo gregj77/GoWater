@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/gregj77/GoWater/internal/config"
@@ -234,13 +233,15 @@ func (s *StatusReader) handleTankStatus(response *rs485.Response) {
 }
 
 func (s *StatusReader) handleCurrentPower(response *rs485.Response) {
-	value, err := strconv.ParseInt(response.GetValue(), 10, 32)
+	// The adapter sends the reading as a string formatted like the Java Float
+	// behind it ("956.0"), so a plain ParseInt would drop every sample.
+	watts, err := models.ParseWatts(response.GetValue())
 	if err != nil {
 		slog.Error("cannot parse current power", "value", response.GetValue(), "error", err)
 		return
 	}
-	slog.Debug("current power updated", "watts", value)
-	s.publishPowerBalance(int32(value))
+	slog.Debug("current power updated", "watts", watts)
+	s.publishPowerBalance(watts)
 }
 
 func (s *StatusReader) handleConfigGroup(response *rs485.Response) {

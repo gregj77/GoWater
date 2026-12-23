@@ -164,6 +164,20 @@ func TestGetEnergy(t *testing.T) {
 	}
 }
 
+func TestGetEnergyAcceptsFloatFormatting(t *testing.T) {
+	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
+		rs485.DeviceFunction_CURRENT_POWER: "1234.6",
+	})
+
+	watts, err := client.GetEnergy(context.Background())
+	if err != nil {
+		t.Fatalf("GetEnergy: %v", err)
+	}
+	if watts != 1235 {
+		t.Errorf("watts = %d, want 1235", watts)
+	}
+}
+
 func TestGetRules(t *testing.T) {
 	client, _ := newTestClient(t, map[rs485.DeviceFunction]string{
 		rs485.DeviceFunction_WATER_TANK_RULE_STATE: ruleStateJSON,
