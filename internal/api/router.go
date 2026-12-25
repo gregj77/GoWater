@@ -19,6 +19,11 @@ func WithSchedules(store ScheduleStore) Option {
 	return func(handler *Handler) { handler.schedules = store }
 }
 
+// WithFirmware enables the firmware repository endpoints backed by a store.
+func WithFirmware(store FirmwareStore) Option {
+	return func(handler *Handler) { handler.firmware = store }
+}
+
 func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadIntervals, startedAt time.Time, opts ...Option) http.Handler {
 	handler := NewHandler(tank, writer, intervals)
 	for _, opt := range opts {
@@ -74,6 +79,11 @@ func NewRouter(tank TankReader, writer TankWriter, intervals config.ReadInterval
 		r.Post("/schedules", handler.CreateSchedule)
 		r.Put("/schedules/{id}", handler.UpdateSchedule)
 		r.Delete("/schedules/{id}", handler.DeleteSchedule)
+
+		r.Get("/firmware", handler.Firmware)
+		r.Post("/firmware", handler.UploadFirmware)
+		r.Get("/firmware/{version}/bin", handler.DownloadFirmware)
+		r.Delete("/firmware/{version}", handler.DeleteFirmware)
 	})
 
 	return router

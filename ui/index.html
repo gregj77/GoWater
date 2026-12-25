@@ -341,6 +341,64 @@
         </div>
       </details>
 
+      <details class="card card--firmware card--collapsible">
+        <summary class="card-heading">
+          <div>
+            <h2><span class="disclosure-caret" aria-hidden="true">▸</span> Firmware</h2>
+            <p class="muted">Published ESP32 images the controller updates from. Upload here; the device pulls the newest version over the network.</p>
+          </div>
+          <div class="card-heading-actions">
+            <span id="firmware-latest" class="badge badge--neutral">—</span>
+            <span class="loading-line">
+              <span id="firmware-spinner" class="spinner" hidden aria-hidden="true"></span>
+              <span id="firmware-meta" class="muted">not loaded yet</span>
+            </span>
+          </div>
+        </summary>
+
+        <div class="collapsible-body">
+          <form id="firmware-form" class="firmware-form" novalidate>
+            <div class="firmware-form-grid">
+              <label class="firmware-field">
+                <span class="schedule-label">Version <em class="muted">(e.g. 1.2.3)</em></span>
+                <input id="firmware-version" type="text" pattern="[0-9A-Za-z][0-9A-Za-z._-]*" maxlength="64" autocomplete="off" placeholder="1.0.0">
+              </label>
+              <label class="firmware-field">
+                <span class="schedule-label">Notes <em class="muted">(optional)</em></span>
+                <input id="firmware-notes" type="text" autocomplete="off" placeholder="What changed in this build">
+              </label>
+              <label class="firmware-field">
+                <span class="schedule-label">Image (.bin)</span>
+                <input id="firmware-file" type="file" accept=".bin,application/octet-stream">
+              </label>
+            </div>
+            <p class="muted firmware-form-hint">Validated on the server (must be an ESP32 application image, max 8&nbsp;MiB) and stored under its version. Devices check <code>/agent/v1/update</code> on the agent port.</p>
+            <div class="firmware-form-actions">
+              <button id="firmware-upload" type="submit" class="button">Upload image</button>
+              <span id="firmware-upload-state" class="muted"></span>
+            </div>
+          </form>
+
+          <p id="firmware-device" class="firmware-device muted">Device version unknown — waiting for the controller to report in.</p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Version</th>
+                  <th scope="col">Size</th>
+                  <th scope="col">SHA-256</th>
+                  <th scope="col">Uploaded</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="firmware-body"></tbody>
+            </table>
+          </div>
+          <p id="firmware-empty" class="empty-state">No firmware published yet. Upload a .bin above.</p>
+        </div>
+      </details>
+
 
 </main>
 

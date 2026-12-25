@@ -252,6 +252,11 @@
     schedules: null,
     schedulesDir: "",
     schedulesLoadedAt: null,
+    firmware: null,
+    firmwareLatest: "",
+    firmwareLoadedAt: null,
+    firmwareDevice: null,
+    firmwareUpdateAvailable: false,
     scheduleForm: { mode: "create", id: null },
     configGroup: STANDALONE_CONFIG_GROUPS[0].key,
     expandedRules: {},
@@ -262,7 +267,9 @@
       rules: {},
       config: {},
       schedule: {},
-      scheduleSave: false
+      scheduleSave: false,
+      firmware: {},
+      firmwareUpload: false
     },
     connection: "waiting",
     toastTimer: null
@@ -1718,6 +1725,205 @@ function temperaturePercent(value) {
       });
   }
 
+  // --- Firmware (published ESP32 images) ----------------------------------
+
+  function formatBytes(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) return "—";
+    if (value < 1024) return value + " B";
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KiB";
+    return (value / (1024 * 1024)).toFixed(2) + " MiB";
+  }
+
+  function shortSha(sha) {
+    const value = String(sha || "");
+    return value ? value.slice(0, 12) + "…" : "—";
+  }
+
+  function firmwareMetaText() {
+    if (!state.firmwareLoadedAt) return "not loaded yet";
+    const count = Array.isArray(state.firmware) ? state.firmware.length : 0;
+    return "loaded " + formatTime(state.firmwareLoadedAt) + " · " + count + " image(s)";
+  }
+
+  function renderFirmware() {
+    const images = Array.isArray(state.firmware) ? state.firmware : [];
+    const device = state.firmwareDevice;
+    const $body = $("#firmware-body").empty();
+
+    $("#firmware-meta").text(firmwareMetaText());
+    if (state.firmwareLatest) {
+      $("#firmware-latest")
+        .text("latest " + state.firmwareLatest)
+        .removeClass("badge--on badge--off badge--neutral")
+        .addClass("badge--on");
+    } else {
+      $("#firmware-latest").text("—").removeClass("badge--on badge--off").addClass("badge--neutral");
+    }
+
+    const $device = $("#firmware-device").removeClass("firmware-device--update firmware-device--current");
+    if (!device || !device.version) {
+      $device.text("Device version unknown — waiting for the controller to report in.");
+    } else {
+      const parts = ["Device " + device.version];
+      if (state.firmwareUpdateAvailable) {
+        parts.push("update available → " + state.firmwareLatest);
+        $device.addClass("firmware-device--update");
+      } else if (state.firmwareLatest) {
+        parts.push("up to date");
+        $device.addClass("firmware-device--current");
+      }
+      if (device.reportedAt) {
+        parts.push("reported " + formatDateTime(device.reportedAt));
+      }
+      $device.text(parts.join(" · "));
+    }
+
+    if (!images.length) {
+      $("#firmware-empty").prop("hidden", false);
+      return;
+    }
+    $("#firmware-empty").prop("hidden", true);
+
+    // Newest first, so the current target sits at the top of the table.
+    images.slice().reverse().forEach((image) => {
+      const pending = Boolean(state.pending.firmware[image.version]);
+      const $row = $("<tr>").attr("data-firmware", image.version);
+
+      const $versionLine = $("<div>").addClass("rule-name-line");
+      $("<span>").addClass("rule-name-text").text(image.version).appendTo($versionLine);
+      if (state.firmwareLatest && image.version === state.firmwareLatest) {
+        $("<span>").addClass("rule-one-shot").text("latest").appendTo($versionLine);
+      }
+      if (device && device.version && image.version === device.version) {
+        $("<span>").addClass("rule-one-shot").text("installed").appendTo($versionLine);
+      }
+      const $versionCell = $("<td>").append(
+        $("<div>").addClass("rule-name").append(
+          $versionLine,
+          $("<span>").addClass("rule-id").text(image.notes || "")
+        )
+      );
+
+      const $sizeCell = $("<td>").text(formatBytes(image.size));
+
+      const $shaCell = $("<td>").append(
+        $("<code>").addClass("firmware-sha").attr("title", image.sha256 || "").text(shortSha(image.sha256))
+      );
+
+      const $uploadedCell = $("<td>").text(image.uploadedAt ? formatDateTime(image.uploadedAt) : "—");
+
+      const $download = $("<a>", {
+        class: "button button--small button--ghost",
+        href: API + "/firmware/" + encodeURIComponent(image.version) + "/bin",
+        download: image.version + ".bin",
+        title: "Download the image for manual flashing"
+      }).text("Download");
+      const $delete = $("<button>", { type: "button", class: "button button--small button--danger" })
+        .text("Delete")
+        .prop("disabled", pending)
+        .on("click", () => deleteFirmware(image));
+      const $actionsCell = $("<td>").append(
+        $("<div>").addClass("firmware-row-actions").append($download, $delete)
+      );
+
+      $row.append($versionCell, $sizeCell, $shaCell, $uploadedCell, $actionsCell).appendTo($body);
+    });
+  }
+
+  // `background` polls stay silent (no spinner flash, no error toasts).
+  function loadFirmware(background) {
+    if (!background) $("#firmware-spinner").prop("hidden", false);
+    return getJSON("/firmware")
+      .done((data) => {
+        state.firmware = Array.isArray(data.images) ? data.images : [];
+        state.firmwareLatest = data.latest || "";
+        state.firmwareDevice = data.device || null;
+        state.firmwareUpdateAvailable = Boolean(data.updateAvailable);
+        state.firmwareLoadedAt = Date.now();
+        renderFirmware();
+      })
+      .fail((xhr) => {
+        // A missing store must not break the rest of the dashboard.
+        if (xhr.status === 503) {
+          state.firmware = [];
+          state.firmwareLatest = "";
+          renderFirmware();
+          return;
+        }
+        if (!background) toast(problemMessage(xhr, "Cannot load firmware"), true);
+      })
+      .always(() => {
+        if (!background) $("#firmware-spinner").prop("hidden", true);
+      });
+  }
+
+  function uploadFirmware(event) {
+    if (event) event.preventDefault();
+    if (state.pending.firmwareUpload) return;
+
+    const version = String($("#firmware-version").val() || "").trim();
+    const notes = String($("#firmware-notes").val() || "").trim();
+    const fileInput = $("#firmware-file").get(0);
+    const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+
+    if (!version) {
+      toast("The firmware version is required.", true);
+      $("#firmware-version").trigger("focus");
+      return;
+    }
+    if (!file) {
+      toast("Choose a .bin image to upload.", true);
+      $("#firmware-file").trigger("focus");
+      return;
+    }
+
+    const data = new FormData();
+    data.append("version", version);
+    data.append("notes", notes);
+    data.append("file", file);
+
+    state.pending.firmwareUpload = true;
+    $("#firmware-upload").prop("disabled", true);
+    $("#firmware-upload-state").text("uploading " + formatBytes(file.size) + "…");
+
+    $.ajax({
+      url: API + "/firmware",
+      method: "POST",
+      data: data,
+      processData: false,
+      contentType: false,
+      cache: false
+    })
+      .done(() => {
+        toast("Firmware " + version + " published.");
+        $("#firmware-version").val("");
+        $("#firmware-notes").val("");
+        if (fileInput) fileInput.value = "";
+        loadFirmware();
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot upload the firmware image"), true))
+      .always(() => {
+        state.pending.firmwareUpload = false;
+        $("#firmware-upload").prop("disabled", false);
+        $("#firmware-upload-state").text("");
+      });
+  }
+
+  function deleteFirmware(image) {
+    if (state.pending.firmware[image.version]) return;
+    if (!window.confirm("Delete firmware " + image.version + " (" + image.version + ".bin)?")) return;
+    state.pending.firmware[image.version] = true;
+
+    $.ajax({ url: API + "/firmware/" + encodeURIComponent(image.version), method: "DELETE", cache: false })
+      .done(() => {
+        toast("Firmware " + image.version + " deleted.");
+        loadFirmware();
+      })
+      .fail((xhr) => toast(problemMessage(xhr, "Cannot delete the firmware image"), true))
+      .always(() => { state.pending.firmware[image.version] = false; });
+  }
+
   function initStaticControls() {
     const $tabs = $("#config-tabs").empty();
     STANDALONE_CONFIG_GROUPS.forEach((group) => {
@@ -1765,6 +1971,7 @@ function temperaturePercent(value) {
     $("#schedule-new").on("click", () => openScheduleForm(null));
     $("#schedule-cancel").on("click", closeScheduleForm);
     $("#schedule-form").on("submit", saveSchedule);
+    $("#firmware-form").on("submit", uploadFirmware);
     syncScheduleTriggerFields();
 
     $("#refresh-all").on("click", () => refreshAll(true));
@@ -2046,7 +2253,7 @@ function handleReadFailure(xhr, resource) {
     if (manual) toast("Refreshing data…");
     const $button = $("#refresh-all").prop("disabled", true);
     $("#refresh-spinner").prop("hidden", false);
-    $.when(loadStatus(), loadEnergy(), loadEnergyHistory(), loadRules(), loadConfig(), loadSchedules())
+    $.when(loadStatus(), loadEnergy(), loadEnergyHistory(), loadRules(), loadConfig(), loadSchedules(), loadFirmware())
       .always(() => {
         $button.prop("disabled", false);
         $("#refresh-spinner").prop("hidden", true);
@@ -2065,6 +2272,7 @@ function handleReadFailure(xhr, resource) {
       loadConfig();
       loadEnergyHistory();
       loadSchedules(true);
+      loadFirmware(true);
     }, POLL_SLOW_MS);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshAll(false);

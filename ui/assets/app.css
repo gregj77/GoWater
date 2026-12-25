@@ -150,7 +150,7 @@ h3 { font-size: 0.9rem; font-weight: 650; }
 
 .card--status { grid-column: span 7; }
 .card--energy { grid-column: span 5; }
-.card--rules, .card--config, .card--schedules, .card--debug { grid-column: span 12; }
+.card--rules, .card--config, .card--schedules, .card--debug, .card--firmware { grid-column: span 12; }
 
 .debug-note {
   margin: 0 0 14px;
@@ -1163,6 +1163,87 @@ h3 { font-size: 0.9rem; font-weight: 650; }
   gap: 8px;
   margin-top: 13px;
 }
+
+.firmware-form {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(7, 17, 31, 0.32);
+}
+
+.firmware-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 11px;
+}
+
+.firmware-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+
+.firmware-field input[type="text"],
+.firmware-field input[type="file"] {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #091525;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.firmware-field input:focus {
+  outline: 2px solid rgba(56, 189, 248, 0.45);
+  border-color: var(--accent);
+}
+
+.firmware-form-hint { margin-top: 10px; }
+
+.firmware-form-hint code {
+  font-family: var(--mono);
+  color: var(--accent);
+}
+
+.firmware-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 13px;
+}
+
+.firmware-row-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.firmware-row-actions a.button {
+  text-decoration: none;
+}
+
+.firmware-sha {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.firmware-device {
+  display: block;
+  margin-top: 10px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+
+.firmware-device--update { color: #fbbf24; }
+.firmware-device--current { color: var(--accent); }
 
 .footer {
   display: flex;

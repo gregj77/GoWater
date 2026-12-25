@@ -5,6 +5,7 @@ import (
 
 	"github.com/gregj77/GoWater/internal/api"
 	"github.com/gregj77/GoWater/internal/config"
+	"github.com/gregj77/GoWater/internal/firmware"
 	grpcclient "github.com/gregj77/GoWater/internal/grpc"
 	"github.com/gregj77/GoWater/internal/metrics"
 	"github.com/gregj77/GoWater/internal/scheduler"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -84,7 +86,23 @@ func main() {
 	go scheduleRunner.Run(ctx)
 
 	metrics.Register()
-	router := api.NewRouter(tankService, commander, cfg.Intervals, startedAt, api.WithSchedules(scheduleStore))
+	firmwareStore := firmware.NewStore(cfg.OTA.Dir)
+	router := api.NewRouter(tankService, commander, cfg.Intervals, startedAt,
+		api.WithSchedules(scheduleStore), api.WithFirmware(firmwareStore))
+
+	if cfg.OTA.Enabled {
+		agentRouter := api.NewAgentRouter(firmwareStore, api.AgentConfig{
+			Token:        cfg.OTA.AgentToken,
+			AdvertiseURL: cfg.OTA.AdvertiseURL,
+		})
+		agentAddress := ":" + strconv.Itoa(cfg.OTA.AgentPort)
+		go func() {
+			slog.Info("agent (OTA) server listening", "address", agentAddress, "advertiseURL", cfg.OTA.AdvertiseURL)
+			if err := http.ListenAndServe(agentAddress, agentRouter); err != nil {
+				log.Fatal(err)
+			}
+		}()
+	}
 
 	go func() {
 		slog.Info("metrics server listening", "address", cfg.Metrics.Address())

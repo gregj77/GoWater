@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -17,6 +18,19 @@ type GoWaterConfig struct {
 	Metrics   ListenConfig
 	Intervals ReadIntervals
 	Scheduler SchedulerConfig
+	OTA       OTAConfig
+}
+
+// OTAConfig configures the device agent API: a dedicated listener the ESP32 uses
+// to check for and download firmware. It is deliberately separate from the user
+// API, so the full control surface never has to be exposed to the device
+// network.
+type OTAConfig struct {
+	Enabled      bool
+	AgentPort    int
+	AgentToken   string
+	Dir          string
+	AdvertiseURL string
 }
 
 // SchedulerConfig points the rule scheduler at the directory holding one JSON
@@ -112,6 +126,13 @@ func Load() (GoWaterConfig, error) {
 			Dir:  l.string("GOWATER_SCHEDULES_DIR", "schedules"),
 			Tick: l.duration("GOWATER_SCHEDULER_TICK", 30*time.Second),
 		},
+		OTA: OTAConfig{
+			Enabled:      l.boolean("GOWATER_OTA_ENABLED", false),
+			AgentPort:    l.integer("GOWATER_OTA_AGENT_PORT", 8089),
+			AgentToken:   l.string("GOWATER_OTA_AGENT_TOKEN", ""),
+			Dir:          l.string("GOWATER_OTA_DIR", "firmware"),
+			AdvertiseURL: strings.TrimRight(l.string("GOWATER_OTA_ADVERTISE_URL", ""), "/"),
+		},
 	}
 
 	if l.err != nil {
@@ -165,6 +186,21 @@ func (c GoWaterConfig) Validate() error {
 	}
 	if c.Scheduler.Tick <= 0 {
 		return fmt.Errorf("GOWATER_SCHEDULER_TICK must be positive")
+	}
+	if c.OTA.Enabled {
+		if err := validateListen("ota agent", "", c.OTA.AgentPort); err != nil {
+			return err
+		}
+		if strings.TrimSpace(c.OTA.AgentToken) == "" {
+			return fmt.Errorf("GOWATER_OTA_AGENT_TOKEN must be set when OTA is enabled")
+		}
+		if strings.TrimSpace(c.OTA.Dir) == "" {
+			return fmt.Errorf("GOWATER_OTA_DIR must not be blank")
+		}
+		advertise, err := url.Parse(c.OTA.AdvertiseURL)
+		if err != nil || advertise.Scheme == "" || advertise.Host == "" {
+			return fmt.Errorf("GOWATER_OTA_ADVERTISE_URL must be an absolute URL, e.g. http://192.168.2.2:12189")
+		}
 	}
 	return nil
 }
@@ -226,6 +262,19 @@ func (l *loader) duration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		l.record(key, err)
+		return fallback
+	}
+	return parsed
+}
+
+func (l *loader) boolean(key string, fallback bool) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
 	if err != nil {
 		l.record(key, err)
 		return fallback
