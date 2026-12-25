@@ -47,6 +47,7 @@ type Handler struct {
 	tank      TankReader
 	writer    TankWriter
 	schedules ScheduleStore
+	firmware  FirmwareStore
 	intervals config.ReadIntervals
 	now       func() time.Time
 }
